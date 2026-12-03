@@ -205,6 +205,10 @@ private actor ResolverDeviceRegistrationStateStore: DeviceRegistrationStateStori
         states[accountID] = state
     }
 
+    func delete(for accountID: UUID) {
+        states[accountID] = nil
+    }
+
     func loadCallCount() -> Int {
         loadCalls
     }

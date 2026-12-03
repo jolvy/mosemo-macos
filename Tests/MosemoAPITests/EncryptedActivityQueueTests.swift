@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import XCTest
 @testable import MosemoAPI
 
@@ -188,6 +189,38 @@ final class EncryptedActivityQueueTests: XCTestCase {
                                            keyStore: TestActivityQueueKeyStore()), directory)
     }
 
+    func testDeleteAccountDataRemovesOnlyThatAccountAfterSendingStops() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databaseURL = directory.appendingPathComponent("queue.sqlite")
+        let queue = try EncryptedActivityQueue(databaseURL: databaseURL, keyStore: TestActivityQueueKeyStore())
+        let deletedAccount = UUID()
+        let keptAccount = UUID()
+        let deviceID = UUID()
+        _ = try await enqueue(queue, accountID: deletedAccount, deviceID: deviceID, reason: "deleted")
+        let kept = try await enqueue(queue, accountID: keptAccount, deviceID: deviceID, reason: "kept")
+        let preparation = try await queue.prepareBatch(accountID: deletedAccount, deviceID: deviceID, batchID: UUID(),
+                                                       now: Date(timeIntervalSince1970: 1_790_000_000), drainBacklog: true)
+        guard case .ready = preparation else { return XCTFail("Expected a pending batch") }
+
+        await queue.authorizeBatchAcknowledgements(UUID())
+        do {
+            try await queue.deleteAccountData(accountID: deletedAccount)
+            XCTFail("Expected deletion to wait until sending stops")
+        } catch {
+            XCTAssertEqual(error as? MosemoAPIError, .activityQueueStorageFailed)
+        }
+        XCTAssertEqual(try activityQueueRowCounts(databaseURL, accountID: deletedAccount), [1, 1, 1])
+
+        await queue.authorizeBatchAcknowledgements(nil)
+        try await queue.deleteAccountData(accountID: deletedAccount)
+
+        XCTAssertEqual(try activityQueueRowCounts(databaseURL, accountID: deletedAccount), [0, 0, 0])
+        XCTAssertEqual(try activityQueueRowCounts(databaseURL, accountID: keptAccount), [1, 0, 1])
+        let remaining = try await queue.first(accountID: keptAccount, deviceID: deviceID)
+        XCTAssertEqual(remaining, kept)
+    }
+
     private func enqueue(_ queue: EncryptedActivityQueue, accountID: UUID, deviceID: UUID, reason: String,
                          observedAt: Date = Date(timeIntervalSince1970: 1_790_000_000)) async throws -> QueuedActivity {
         try await queue.enqueue(accountID: accountID, deviceID: deviceID, observedAt: observedAt,
@@ -204,5 +237,27 @@ private actor TestActivityQueueKeyStore: ActivityQueueKeyStoring {
     func loadOrCreateKey() throws -> Data {
         if fails { throw MosemoAPIError.activityQueueStorageFailed }
         return key
+    }
+}
+
+/// Reads the three queue tables directly: account deletion must leave no row of any kind behind.
+private func activityQueueRowCounts(_ databaseURL: URL, accountID: UUID) throws -> [Int] {
+    var handle: OpaquePointer?
+    guard sqlite3_open_v2(databaseURL.path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
+        sqlite3_close(handle)
+        throw CocoaError(.fileReadUnknown)
+    }
+    defer { sqlite3_close(handle) }
+    return try ["activity_queue_records", "activity_queue_batches", "activity_queue_next"].map { table in
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, "SELECT COUNT(*) FROM \(table) WHERE account_id=?", -1, &statement, nil) == SQLITE_OK,
+              sqlite3_bind_text(statement, 1, accountID.uuidString, -1,
+                                unsafeBitCast(-1, to: sqlite3_destructor_type.self)) == SQLITE_OK,
+              sqlite3_step(statement) == SQLITE_ROW else {
+            sqlite3_finalize(statement)
+            throw CocoaError(.fileReadUnknown)
+        }
+        defer { sqlite3_finalize(statement) }
+        return Int(sqlite3_column_int64(statement, 0))
     }
 }

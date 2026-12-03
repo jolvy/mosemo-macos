@@ -25,7 +25,7 @@ jobs:
         with:
           repository: jolvy/mosemo
           # Contract used by this client; update together with generated sources.
-          ref: 6358290e464c1bbddedebfc69eae25740eac45a1
+          ref: 3a9873d86d7a38d2715a3247993f3669b3b1a5e9
           path: mosemo-server
           persist-credentials: false
 

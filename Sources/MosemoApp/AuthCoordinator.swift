@@ -11,9 +11,15 @@ final class AuthCoordinator: NSObject, ObservableObject {
     @Published private(set) var statusMessage: String
     @Published private(set) var isAuthenticating = false
     @Published private(set) var hasFinishedRestoringSession = false
+    @Published private(set) var isConfirmingAccountDeletion = false
+    @Published private(set) var isDeletingAccount = false
+    @Published private(set) var accountDeletionError: String?
 
     private let client: (any MosemoAPIClient)?
+    private let deviceRegistrationStateStore: any DeviceRegistrationStateStoring
     private let deviceRegistrationManager: DeviceRegistrationManager
+    private let eraseAccountActivity: @MainActor (UUID) async -> Void
+    private let sleep: @Sendable (TimeInterval) async -> Void
     private var webAuthenticationSession: ASWebAuthenticationSession?
     private var pendingCodeVerifier: String?
     private var hasRestoredSession = false
@@ -29,9 +35,16 @@ final class AuthCoordinator: NSObject, ObservableObject {
         client: (any MosemoAPIClient)?,
         configurationMessage: String? = nil,
         deviceRegistrationStateStore: any DeviceRegistrationStateStoring =
-            KeychainDeviceRegistrationStateStore()
+            KeychainDeviceRegistrationStateStore(),
+        eraseAccountActivity: @escaping @MainActor (UUID) async -> Void = { _ in },
+        sleep: @escaping @Sendable (TimeInterval) async -> Void = { seconds in
+            try? await Task.sleep(for: .seconds(seconds))
+        }
     ) {
         self.client = client
+        self.deviceRegistrationStateStore = deviceRegistrationStateStore
+        self.eraseAccountActivity = eraseAccountActivity
+        self.sleep = sleep
         deviceRegistrationManager = DeviceRegistrationManager(
             stateStore: deviceRegistrationStateStore
         )
@@ -124,6 +137,61 @@ final class AuthCoordinator: NSObject, ObservableObject {
         }
     }
 
+    /// Entry point only: shows the confirmation. The request is sent by `confirmAccountDeletion()`.
+    func requestAccountDeletion() {
+        guard account != nil, !isDeletingAccount else { return }
+        accountDeletionError = nil
+        isConfirmingAccountDeletion = true
+    }
+
+    func cancelAccountDeletion() {
+        isConfirmingAccountDeletion = false
+    }
+
+    func dismissAccountDeletionError() {
+        accountDeletionError = nil
+    }
+
+    func confirmAccountDeletion() async {
+        isConfirmingAccountDeletion = false
+        guard let client, let account, !isDeletingAccount else { return }
+        isDeletingAccount = true
+        defer { isDeletingAccount = false }
+
+        var busyRetries = 0
+        while true {
+            do {
+                try await client.deleteAccount()
+                await completeAccountDeletion(account.id, using: client)
+                return
+            } catch MosemoAPIError.retryableServerError(statusCode: 503, let retryAfter) where busyRetries < 3 {
+                busyRetries += 1
+                await sleep(retryAfter ?? 1)
+            } catch MosemoAPIError.retryableServerError(statusCode: 503, _) {
+                accountDeletionError = "잠시 뒤 다시 시도해 주세요."
+                return
+            } catch MosemoAPIError.authenticationRequired {
+                // 401 cannot tell "already deleted" from an expired token: sign out, keep local data.
+                timelineAuthenticationFailed(for: account.id)
+                return
+            } catch {
+                accountDeletionError = "계정 삭제를 요청하지 못했습니다. 다시 시도해 주세요."
+                return
+            }
+        }
+    }
+
+    /// Runs only after HTTP 204. The server no longer accepts this account's data, so each step
+    /// is best effort and sign-out completes even if a local store fails.
+    private func completeAccountDeletion(_ accountID: UUID, using client: any MosemoAPIClient) async {
+        await eraseAccountActivity(accountID)
+        try? await deviceRegistrationStateStore.delete(for: accountID)
+        try? await client.signOut()
+        account = nil
+        registeredDeviceID = nil
+        statusMessage = "계정이 삭제되었습니다."
+    }
+
     func timelineAuthenticationFailed(for accountID: UUID) {
         guard account?.id == accountID else { return }
         account = nil
@@ -154,20 +222,36 @@ final class AuthCoordinator: NSObject, ObservableObject {
             return
         }
 
+        let authorizationCode: String
         do {
-            let authorizationCode = try AuthenticationCallback
+            authorizationCode = try AuthenticationCallback
                 .authorizationCode(from: callbackURL)
+        } catch AuthenticationCallbackError.cancelled {
+            statusMessage = "로그인을 취소했습니다."
+            return
+        } catch {
+            account = nil
+            statusMessage = Self.message(for: error)
+            return
+        }
+        await exchangeAuthorizationCode(authorizationCode, codeVerifier: verifier, using: client)
+    }
+
+    func exchangeAuthorizationCode(
+        _ authorizationCode: String,
+        codeVerifier: String,
+        using client: any MosemoAPIClient
+    ) async {
+        do {
             let authenticatedAccount = try await client.authenticate(
                 authorizationCode: authorizationCode,
-                codeVerifier: verifier
+                codeVerifier: codeVerifier
             )
             await completeAuthentication(
                 authenticatedAccount,
                 using: client,
                 successMessage: "로그인했습니다."
             )
-        } catch AuthenticationCallbackError.cancelled {
-            statusMessage = "로그인을 취소했습니다."
         } catch {
             account = nil
             statusMessage = Self.message(for: error)
@@ -209,6 +293,8 @@ final class AuthCoordinator: NSObject, ObservableObject {
             return "로그인이 필요합니다."
         case MosemoAPIError.invalidAuthorizationCode:
             return "로그인 코드가 만료되었거나 이미 사용되었습니다."
+        case MosemoAPIError.accountDeletionPending:
+            return "계정 삭제를 처리하고 있습니다. 삭제가 끝난 뒤 다시 가입할 수 있습니다."
         case MosemoAPIError.validationFailed:
             return "로그인 요청이 올바르지 않습니다."
         case MosemoAPIError.serverError:

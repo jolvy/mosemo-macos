@@ -28,7 +28,10 @@ struct MosemoApp: App {
                 apiClient = client
                 _auth = StateObject(wrappedValue: AuthCoordinator(
                     client: client,
-                    deviceRegistrationStateStore: deviceRegistrationStateStore
+                    deviceRegistrationStateStore: deviceRegistrationStateStore,
+                    eraseAccountActivity: { [collector] accountID in
+                        await collector.eraseActivityData(for: accountID)
+                    }
                 ))
                 reviewReader = client
                 do {

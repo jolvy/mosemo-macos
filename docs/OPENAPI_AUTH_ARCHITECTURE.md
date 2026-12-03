@@ -73,6 +73,7 @@ public protocol MosemoAPIClient: TimelineFetching, Sendable {
     func currentAccount() async throws -> Account
     func registerDevice(idempotencyKey: UUID) async throws -> Device
     func createActivity(_ record: ActivityRecord) async throws -> ActivityCreateResult
+    func deleteAccount() async throws
     func signOut() async throws
 }
 
@@ -232,6 +233,30 @@ generated client를 사용한다. 인증 middleware는 매 요청마다 현재 �
 재사용한다. Device 등록 상태의 pending 멱등 키는
 전송 실패·응답 유실·앱 재시작 뒤에도 같은 계정과 함께 보존한다.
 
+### 계정 삭제
+
+`deleteAccount()`는 인증 generated client로 `DELETE /api/v1/accounts/me`를 보낸다.
+사이드바의 「계정 삭제」는 확인 대화상자만 띄우고, 사용자가 대화상자의 「계정 삭제」를
+눌렀을 때만 `AuthCoordinator.confirmAccountDeletion()`이 요청을 보낸다.
+
+- `204`: `AuthCoordinator`가 로컬 정리를 한 곳에서 수행한다. 순서는 활동 수집·전송
+  중지(`OfflineActivityCoordinator.activate(nil)`) → 대기 중인 쓰기 완료 → 그 계정의
+  암호화 대기열 삭제(미전송 기록 포함) → 계정별 Device 등록 상태 삭제 → token 삭제다.
+  서버가 그 계정을 더 받지 않으므로 각 단계는 실패해도 다음 단계로 진행하고 로그아웃한다.
+  로그인 화면에 「계정이 삭제되었습니다.」를 보여 준다.
+- `401`: 「이미 삭제됨」과 「token 만료」를 구분할 수 없으므로 평소 401처럼 로그아웃
+  상태로만 바꾸고 대기열과 Device 등록 상태는 보존한다. token이 없거나 만료되어 요청이
+  나가지 않은 경우도 같다.
+- `503 AUTH_ACCOUNT_BUSY`: `Retry-After`(없으면 1초)를 기다려 최대 3번 다시 보낸다.
+  그래도 503이면 「잠시 뒤 다시 시도해 주세요.」를 보여 주고 아무것도 지우지 않는다.
+- 네트워크 오류·timeout·그 밖의 5xx와 예상하지 못한 응답: 「계정 삭제를 요청하지
+  못했습니다. 다시 시도해 주세요.」를 보여 주고 자동 재시도하지 않으며 아무것도 지우지
+  않는다.
+
+token 교환이 `403 AUTH_ACCOUNT_DELETION_PENDING`이면 로그인 상태가 되지 않고
+「계정 삭제를 처리하고 있습니다. 삭제가 끝난 뒤 다시 가입할 수 있습니다.」를 보여 준다.
+자동 재시도하지 않는다.
+
 초기 버전에는 refresh token이 없다. 따라서 401을 재시도하지 않으며 사용자가
 다시 로그인해야 한다. 일회용 authorization code를 사용하는 token 교환도 자동
 재시도하지 않는다. 별도 범용 재시도 계층은 두지 않는다.
@@ -248,6 +273,9 @@ UI는 HTTP status나 생성 response enum을 직접 판단하지 않는다.
 | --- | --- | --- |
 | token 400 | `invalidAuthorizationCode` | 재시도하지 않음 |
 | token 422 | `validationFailed` | 재시도하지 않음 |
+| token 403 `AUTH_ACCOUNT_DELETION_PENDING` | `accountDeletionPending` | 재시도하지 않음. 그 밖의 403은 `unexpectedResponse(statusCode: 403)` |
+| 계정 삭제 401 | `authenticationRequired` | token 삭제, 대기열·Device 등록 상태 보존 |
+| 계정 삭제 503 | `retryableServerError(statusCode: 503, retryAfter:)` | `AuthCoordinator`가 최대 3번 재시도 |
 | account 401 | `authenticationRequired` | 현재 저장소의 token 삭제 |
 | Device 등록 401 | `authenticationRequired` | token 삭제, pending 등록 상태 보존 |
 | Device 등록 422 | `validationFailed` | 재시도하지 않음 |
@@ -332,7 +360,8 @@ checkout한 서버 저장소의 계약 파일을 상위 계약으로 복사한�
 `MosemoAPITests`는 실제 네트워크 대신 generated `APIProtocol` fake를 주입한다.
 다음 경계를 검증한다.
 
-- token 200·400·422와 account 200·401 매핑
+- token 200·400·422·403과 account 200·401 매핑
+- 계정 삭제의 경로·Bearer·204·401·503·5xx·네트워크 오류 매핑과 token 없는 요청 차단
 - Device 등록의 요청 경로·Bearer·멱등 키·빈 본문·201 응답과 오류 매핑
 - 형식이 깨진 400·401 본문의 status 기반 처리
 - Bearer header 삽입, token 만료와 401 정리, 로그아웃

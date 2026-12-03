@@ -87,6 +87,11 @@ jq -e '
         == "accountsGetMe") and
     (.paths["/api/v1/accounts/me"].get.responses["200"] != null) and
     (.paths["/api/v1/accounts/me"].get.responses["401"] != null) and
+    (.paths["/api/v1/accounts/me"].delete.operationId == "accountsDeleteMe") and
+    (["204", "401", "503"] | all(. as $status
+        | $document.paths["/api/v1/accounts/me"].delete.responses[$status] != null)) and
+    (.paths["/api/v1/accounts/me"].delete.responses["503"].headers["Retry-After"] != null) and
+    (.paths["/api/v1/auth/token"].post.responses["403"] != null) and
     (.paths["/api/v1/labels"].get.operationId == "labelsList") and
     (.paths["/api/v1/activities/label-confirmations"].post.operationId
         == "activitiesConfirmSegmentLabels") and
@@ -146,6 +151,9 @@ jq '
         . as $property
         | ($property.anyOf | map(select(.type != "null")) | first) as $value
         | ($property | del(.anyOf)) + $value;
+    # The server bounds sequence below 2^63 as a float literal the generator cannot read as an integer.
+    (.components.schemas.BatchActivityObservation.properties.sequence,
+     .components.schemas.BatchCollectionStateChanged.properties.sequence) |= del(.exclusiveMaximum) |
     (.components.schemas.FocusSessionResponse.properties.endedAt,
      .components.schemas.FocusSessionResponse.properties.workSeconds,
      .components.schemas.FocusSessionResponse.properties.labelId,
