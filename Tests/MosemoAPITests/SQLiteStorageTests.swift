@@ -44,6 +44,26 @@ final class SQLiteStorageTests: XCTestCase {
         XCTAssertEqual(secondAccountState, DeviceRegistrationState())
     }
 
+    func testDeviceRegistrationStoreDeletesOnlyThatAccount() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        defer { try? FileManager.default.removeItem(at: databaseURL) }
+
+        let store = try SQLiteDeviceRegistrationStateStore(databaseURL: databaseURL)
+        let deletedAccount = UUID()
+        let keptAccount = UUID()
+        let state = DeviceRegistrationState(deviceID: UUID())
+        try await store.save(state, for: deletedAccount)
+        try await store.save(state, for: keptAccount)
+
+        try await store.delete(for: deletedAccount)
+        try await store.delete(for: deletedAccount)
+
+        let deletedState = try await store.load(for: deletedAccount)
+        let keptState = try await store.load(for: keptAccount)
+        XCTAssertEqual(deletedState, DeviceRegistrationState())
+        XCTAssertEqual(keptState, state)
+    }
+
     func testTokenAndDeviceStoresShareOneDatabase() async throws {
         let databaseURL = temporaryDatabaseURL()
         defer { try? FileManager.default.removeItem(at: databaseURL) }
@@ -192,6 +212,7 @@ private actor SQLiteDeviceClient: MosemoAPIClient {
         fatalError("Not used by SQLite storage tests")
     }
 
+    func deleteAccount() async throws { fatalError("unused") }
     func signOut() async throws {
         fatalError("Not used by SQLite storage tests")
     }

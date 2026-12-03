@@ -202,6 +202,25 @@ final class DeviceRegistrationTests: XCTestCase {
         )
     }
 
+    func testKeychainStoreDeletesOnlyThatAccount() async throws {
+        let service = "io.mosemo.app.tests.device-registration.\(UUID().uuidString)"
+        let store = KeychainDeviceRegistrationStateStore(service: service)
+        let deletedAccount = makeAccount()
+        let keptAccount = makeAccount()
+        let state = DeviceRegistrationState(deviceID: UUID())
+        try await store.save(state, for: deletedAccount.id)
+        try await store.save(state, for: keptAccount.id)
+
+        try await store.delete(for: deletedAccount.id)
+        try await store.delete(for: deletedAccount.id)
+
+        let deletedState = try await store.load(for: deletedAccount.id)
+        let keptState = try await store.load(for: keptAccount.id)
+        XCTAssertEqual(deletedState, DeviceRegistrationState())
+        XCTAssertEqual(keptState, state)
+        try await store.delete(for: keptAccount.id)
+    }
+
     private func makeAccount() -> Account {
         Account(
             id: UUID(),
@@ -238,6 +257,10 @@ private actor MemoryDeviceRegistrationStateStore: DeviceRegistrationStateStoring
 
     func save(_ state: DeviceRegistrationState, for accountID: UUID) {
         states[accountID] = state
+    }
+
+    func delete(for accountID: UUID) {
+        states[accountID] = nil
     }
 
     func state(for accountID: UUID) -> DeviceRegistrationState {
@@ -318,6 +341,7 @@ private actor RecordingDeviceClient: MosemoAPIClient {
         fatalError("Not used by device registration tests")
     }
 
+    func deleteAccount() async throws { fatalError("unused") }
     func signOut() async throws {
         fatalError("Not used by device registration tests")
     }

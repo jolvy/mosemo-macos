@@ -166,6 +166,17 @@ private final class SQLiteDatabase: @unchecked Sendable {
         }
     }
 
+    func deleteDeviceState(for accountID: UUID) throws {
+        try withLock {
+            let statement = try prepare(
+                "DELETE FROM device_registration_states WHERE account_id = ?"
+            )
+            defer { sqlite3_finalize(statement) }
+            try bind(accountID.uuidString.lowercased(), to: statement, at: 1)
+            try step(statement)
+        }
+    }
+
     private func execute(_ sql: String) throws {
         try withLock {
             var errorMessage: UnsafeMutablePointer<CChar>?
@@ -287,6 +298,10 @@ public actor SQLiteDeviceRegistrationStateStore: DeviceRegistrationStateStoring 
         for accountID: UUID
     ) throws {
         try database.saveDeviceState(state, for: accountID)
+    }
+
+    public func delete(for accountID: UUID) throws {
+        try database.deleteDeviceState(for: accountID)
     }
 }
 

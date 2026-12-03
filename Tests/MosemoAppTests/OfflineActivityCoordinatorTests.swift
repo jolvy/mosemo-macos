@@ -1,5 +1,6 @@
 import CollectorCore
 import Foundation
+import SQLite3
 import XCTest
 @testable import MosemoAPI
 @testable import MosemoApp
@@ -34,6 +35,43 @@ final class OfflineActivityCoordinatorTests: XCTestCase {
             }
             XCTAssertEqual(acceptedAccounts, mismatch ? [] : [account.id])
         }
+    }
+
+    func testEraseAccountDataStopsSendingAndDeletesOnlyThatAccountsQueue() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databaseURL = directory.appendingPathComponent("queue.sqlite")
+        let account = Account(id: UUID(), provider: .kakao, createdAt: .now,
+                              lastAuthenticatedAt: .now, timeZoneID: "Asia/Seoul")
+        let otherAccountID = UUID()
+        let device = UUID()
+        let queue = try EncryptedActivityQueue(databaseURL: databaseURL, keyStore: QueueTestKeyStore())
+        for accountID in [account.id, otherAccountID] {
+            _ = try await queue.enqueue(accountID: accountID, deviceID: device, observedAt: .now,
+                                        timezoneID: "Asia/Seoul", utcOffsetMinutes: 540) { metadata in
+                .observation(ActivityObservation(metadata: metadata, context: .opaque))
+            }
+        }
+        var statuses: [String] = []
+        let coordinator = OfflineActivityCoordinator(queue: queue, client: QueueTestClient(firstError: .validationFailed),
+            deviceStateStore: QueueTestDeviceStore(deviceID: device),
+            batchClock: { .now.addingTimeInterval(ActivityBatchPolicy.maximumWait) },
+            onStatus: { _, status in statuses.append(status) })
+        await coordinator.activate(account)
+        for _ in 0..<100 {
+            if statuses.contains("조치 필요 · 기록 보존 중") { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(try activityQueueRowCounts(databaseURL, accountID: account.id), [1, 1, 1])
+        coordinator.record(makeActivityEvent(appBundleID: "com.example.unsent"), browserContext: nil)
+
+        try await coordinator.eraseAccountData(account.id)
+
+        XCTAssertEqual(try activityQueueRowCounts(databaseURL, accountID: account.id), [0, 0, 0])
+        XCTAssertEqual(try activityQueueRowCounts(databaseURL, accountID: otherAccountID), [1, 0, 1])
+        coordinator.record(makeActivityEvent(appBundleID: "com.example.after"), browserContext: nil)
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(try activityQueueRowCounts(databaseURL, accountID: account.id), [0, 0, 0])
     }
 
     func testCoordinatorPersistsRapidInterleavedInputsInCallOrderWhileFirstWriteIsDelayed() async throws {
@@ -737,6 +775,7 @@ private actor QueueTestClient: MosemoAPIClient {
     func authenticate(authorizationCode: String, codeVerifier: String) async throws -> Account { fatalError("unused") }
     func currentAccount() async throws -> Account { fatalError("unused") }
     func registerDevice(idempotencyKey: UUID) async throws -> Device { fatalError("unused") }
+    func deleteAccount() async throws { fatalError("unused") }
     func signOut() async throws { fatalError("unused") }
     func fetch(day: TimelineDate, timeZoneID: String) async throws -> TimelineDay { fatalError("unused") }
 
@@ -820,6 +859,7 @@ private actor QueueTestDeviceStore: DeviceRegistrationStateStoring {
         DeviceRegistrationState(deviceID: deviceID)
     }
     func save(_ state: DeviceRegistrationState, for accountID: UUID) async throws {}
+    func delete(for accountID: UUID) async throws {}
 }
 
 private actor QueueTestKeyStore: ActivityQueueKeyStoring {
@@ -907,5 +947,27 @@ extension OfflineActivityCoordinatorTests {
         guard records.count == 2 else { return }
         if case .observation(let focused) = records[0] { XCTAssertEqual(focused.focusSessionID, focusID) } else { XCTFail("Expected observation") }
         if case .observation(let paused) = records[1] { XCTAssertNil(paused.focusSessionID) } else { XCTFail("Expected observation") }
+    }
+}
+
+/// Reads the three queue tables directly: account deletion must leave no row of any kind behind.
+private func activityQueueRowCounts(_ databaseURL: URL, accountID: UUID) throws -> [Int] {
+    var handle: OpaquePointer?
+    guard sqlite3_open_v2(databaseURL.path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
+        sqlite3_close(handle)
+        throw CocoaError(.fileReadUnknown)
+    }
+    defer { sqlite3_close(handle) }
+    return try ["activity_queue_records", "activity_queue_batches", "activity_queue_next"].map { table in
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, "SELECT COUNT(*) FROM \(table) WHERE account_id=?", -1, &statement, nil) == SQLITE_OK,
+              sqlite3_bind_text(statement, 1, accountID.uuidString, -1,
+                                unsafeBitCast(-1, to: sqlite3_destructor_type.self)) == SQLITE_OK,
+              sqlite3_step(statement) == SQLITE_ROW else {
+            sqlite3_finalize(statement)
+            throw CocoaError(.fileReadUnknown)
+        }
+        defer { sqlite3_finalize(statement) }
+        return Int(sqlite3_column_int64(statement, 0))
     }
 }

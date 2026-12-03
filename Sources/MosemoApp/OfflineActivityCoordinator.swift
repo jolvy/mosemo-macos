@@ -155,6 +155,14 @@ final class OfflineActivityCoordinator {
         }
     }
 
+    /// Account deletion only: stops collection and sending, lets queued writes finish,
+    /// then deletes every queued record of the account, including ones not yet sent.
+    func eraseAccountData(_ accountID: UUID) async throws {
+        await activate(nil)
+        while let writeTask { await writeTask.value }
+        try await queue.deleteAccountData(accountID: accountID)
+    }
+
     func record(
         _ event: SafeActivityEvent,
         browserContext: TransientBrowserContext?,

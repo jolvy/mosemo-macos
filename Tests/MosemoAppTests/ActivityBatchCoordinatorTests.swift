@@ -223,6 +223,7 @@ private struct CoordinatorBatchDevice: DeviceRegistrationStateStoring {
     let device: UUID
     func load(for accountID: UUID) async throws -> DeviceRegistrationState { .init(deviceID: device) }
     func save(_ state: DeviceRegistrationState, for accountID: UUID) async throws {}
+    func delete(for accountID: UUID) async throws {}
 }
 private actor ControlledBatchClient: MosemoAPIClient {
     let holds: Bool
@@ -248,6 +249,7 @@ private actor ControlledBatchClient: MosemoAPIClient {
     func authenticate(authorizationCode: String, codeVerifier: String) async throws -> Account { fatalError("unused") }
     func currentAccount() async throws -> Account { fatalError("unused") }
     func registerDevice(idempotencyKey: UUID) async throws -> Device { fatalError("unused") }
+    func deleteAccount() async throws { fatalError("unused") }
     func signOut() async throws {}
     func fetch(day: TimelineDate, timeZoneID: String) async throws -> TimelineDay { fatalError("unused") }
 }

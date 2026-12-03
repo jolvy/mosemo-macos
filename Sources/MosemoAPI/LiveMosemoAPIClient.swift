@@ -120,6 +120,11 @@ public struct LiveMosemoAPIClient: MosemoAPIClient, LabelConfirmationWriting {
                 ))
             case .badRequest:
                 throw MosemoAPIError.invalidAuthorizationCode
+            case .forbidden(let response):
+                guard try response.body.json.error.status == "AUTH_ACCOUNT_DELETION_PENDING" else {
+                    throw Self.error(forHTTPStatus: 403)
+                }
+                throw MosemoAPIError.accountDeletionPending
             case .unprocessableContent:
                 throw MosemoAPIError.validationFailed
             case .notFound:
@@ -146,6 +151,37 @@ public struct LiveMosemoAPIClient: MosemoAPIClient, LabelConfirmationWriting {
                 return try Self.account(from: response.body.json)
             case .unauthorized:
                 throw MosemoAPIError.authenticationRequired
+            case .notFound:
+                throw Self.error(forHTTPStatus: 404)
+            case .methodNotAllowed:
+                throw Self.error(forHTTPStatus: 405)
+            case .internalServerError:
+                throw Self.error(forHTTPStatus: 500)
+            case .undocumented(let statusCode, _):
+                throw Self.error(forHTTPStatus: statusCode)
+            }
+        } catch {
+            let mappedError = Self.mapCurrentAccount(error)
+            if mappedError == .authenticationRequired {
+                try? await tokenStore.delete()
+            }
+            throw mappedError
+        }
+    }
+
+    public func deleteAccount() async throws {
+        do {
+            let response = try await authenticatedClient.accountsDeleteMe()
+            switch response {
+            case .noContent:
+                return
+            case .unauthorized:
+                throw MosemoAPIError.authenticationRequired
+            case .serviceUnavailable(let response):
+                throw MosemoAPIError.retryableServerError(
+                    statusCode: 503,
+                    retryAfter: response.headers.retryAfter == ._1 ? 1 : nil
+                )
             case .notFound:
                 throw Self.error(forHTTPStatus: 404)
             case .methodNotAllowed:

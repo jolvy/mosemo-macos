@@ -20,6 +20,8 @@ public protocol DeviceRegistrationStateStoring: Sendable {
         _ state: DeviceRegistrationState,
         for accountID: UUID
     ) async throws
+    /// Removes the account's state; succeeds when there is none.
+    func delete(for accountID: UUID) async throws
 }
 
 public actor KeychainDeviceRegistrationStateStore: DeviceRegistrationStateStoring {
@@ -81,6 +83,13 @@ public actor KeychainDeviceRegistrationStateStore: DeviceRegistrationStateStorin
         item[kSecValueData as String] = data
         item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else {
+            throw MosemoAPIError.credentialStorageFailed
+        }
+    }
+
+    public func delete(for accountID: UUID) throws {
+        let status = SecItemDelete(baseQuery(for: accountID) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
             throw MosemoAPIError.credentialStorageFailed
         }
     }

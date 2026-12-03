@@ -129,6 +129,13 @@ public actor EncryptedActivityQueue {
         try database.dropRejectedRecords(batch, indices: indices, key: key)
     }
 
+    /// Account deletion only: removes the account's records, pending batches and sequence state.
+    /// Refuses while batch acknowledgements are authorized, so sending must be stopped first.
+    public func deleteAccountData(accountID: UUID) throws {
+        guard batchAuthorizationID == nil else { throw MosemoAPIError.activityQueueStorageFailed }
+        try database.deleteAccountData(accountID: accountID)
+    }
+
     public func count(accountID: UUID? = nil) throws -> Int {
         try database.count(accountID: accountID)
     }
@@ -385,6 +392,18 @@ private final class ActivityQueueDatabase: @unchecked Sendable {
         } catch {
             try? execute("ROLLBACK")
             throw error
+        }
+    }
+
+    func deleteAccountData(accountID: UUID) throws {
+        try locked {
+            try transaction {
+                for table in ["activity_queue_records", "activity_queue_batches", "activity_queue_next"] {
+                    let statement = try prepare("DELETE FROM \(table) WHERE account_id=?")
+                    defer { sqlite3_finalize(statement) }
+                    try bind(accountID.uuidString, statement, 1); try step(statement)
+                }
+            }
         }
     }
 

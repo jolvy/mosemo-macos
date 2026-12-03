@@ -28,10 +28,32 @@ struct DesktopRootView: View {
                     focusDeviceID: auth.registeredDeviceID,
                     focusActivityChanged: model.focusSessionChanged,
                     signOut: auth.signOut,
+                    deleteAccount: auth.requestAccountDeletion,
+                    accountDeletionInProgress: auth.isDeletingAccount,
                     acceptedActivityUploads: model.acceptedActivityUploads.eraseToAnyPublisher(),
                     authenticationFailed: { auth.timelineAuthenticationFailed(for: account.id) }
                 )
                 .id("\(account.id):\(account.timeZoneID):\(auth.registeredDeviceID?.uuidString ?? "")")
+                .alert("계정 삭제", isPresented: Binding(
+                    get: { auth.isConfirmingAccountDeletion },
+                    set: { if !$0 { auth.cancelAccountDeletion() } }
+                )) {
+                    Button("취소", role: .cancel) { auth.cancelAccountDeletion() }
+                        .keyboardShortcut(.defaultAction)
+                    Button("계정 삭제", role: .destructive) {
+                        Task { await auth.confirmAccountDeletion() }
+                    }
+                } message: {
+                    Text("계정과 모든 기록이 삭제되며 되돌릴 수 없습니다.")
+                }
+                .alert("계정 삭제", isPresented: Binding(
+                    get: { auth.accountDeletionError != nil },
+                    set: { if !$0 { auth.dismissAccountDeletionError() } }
+                )) {
+                    Button("확인", role: .cancel) { auth.dismissAccountDeletionError() }
+                } message: {
+                    Text(auth.accountDeletionError ?? "")
+                }
             } else {
                 OnboardingView(model: model, auth: auth) {
                     onboardingCompleted = true
@@ -86,6 +108,8 @@ struct MainWorkspaceView: View {
     private let acceptedActivityUploads: AnyPublisher<UUID, Never>
     private let previewUpload: (() -> Void)?
     let signOut: (() -> Void)?
+    let deleteAccount: (() -> Void)?
+    let accountDeletionInProgress: Bool
     let showsPreviewNotice: Bool
 
     init(
@@ -98,6 +122,8 @@ struct MainWorkspaceView: View {
         focusDeviceID: UUID? = nil,
         focusActivityChanged: @escaping @MainActor (UUID?) -> Void = { _ in },
         signOut: (() -> Void)?,
+        deleteAccount: (() -> Void)? = nil,
+        accountDeletionInProgress: Bool = false,
         acceptedActivityUploads: AnyPublisher<UUID, Never> = Empty().eraseToAnyPublisher(),
         previewUpload: (() -> Void)? = nil,
         authenticationFailed: @escaping @MainActor () -> Void = {},
@@ -110,6 +136,8 @@ struct MainWorkspaceView: View {
         self.acceptedActivityUploads = acceptedActivityUploads
         self.previewUpload = previewUpload
         self.signOut = signOut
+        self.deleteAccount = deleteAccount
+        self.accountDeletionInProgress = accountDeletionInProgress
         self.showsPreviewNotice = showsPreviewNotice
         #if DEBUG
         if showsPreviewNotice && CommandLine.arguments.contains("--focus-session-ui-preview") {
@@ -208,6 +236,19 @@ struct MainWorkspaceView: View {
                 .padding(.horizontal, 20)
                 .padding(.vertical, 12)
                 .accessibilityIdentifier("workspace-sign-out")
+                .disabled(accountDeletionInProgress)
+            }
+            if let deleteAccount {
+                Button(action: deleteAccount) {
+                    Label("계정 삭제", systemImage: "person.crop.circle.badge.xmark")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.white.opacity(0.7))
+                .padding(.horizontal, 20)
+                .padding(.bottom, 12)
+                .disabled(accountDeletionInProgress)
+                .accessibilityIdentifier("workspace-delete-account")
             }
         }
         .frame(width: 205)

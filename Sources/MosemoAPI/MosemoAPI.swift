@@ -11,5 +11,7 @@ public protocol MosemoAPIClient: TimelineFetching, Sendable {
     func currentAccount() async throws -> Account
     func registerDevice(idempotencyKey: UUID) async throws -> Device
     func createActivityBatch(_ batch: ActivityBatch) async throws -> ActivityBatchResult
+    /// Requests deletion of the signed-in account. Returns only on HTTP 204.
+    func deleteAccount() async throws
     func signOut() async throws
 }

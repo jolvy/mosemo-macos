@@ -213,6 +213,10 @@ final class CollectorViewModel: ObservableObject {
         if collectionAllowed { resumeActiveCollection() }
     }
 
+    func eraseActivityData(for accountID: UUID) async {
+        try? await synchronization?.eraseAccountData(accountID)
+    }
+
     func synchronizationUnavailable() {
         handleActivityStorageFailure()
     }

@@ -1748,6 +1748,119 @@ final class MosemoAPITests: XCTestCase {
         }
     }
 
+    func testAuthenticateMapsOnlyDeletionPendingForbiddenToDeletionPending() async {
+        let pending = makeClient(exchange: { _ in
+            .forbidden(.init(body: .json(makeErrorResponse(
+                code: 403,
+                status: "AUTH_ACCOUNT_DELETION_PENDING",
+                message: "Account deletion is in progress"
+            ))))
+        })
+        let otherForbidden = makeClient(exchange: { _ in
+            .forbidden(.init(body: .json(makeErrorResponse(
+                code: 403,
+                status: "OTHER_FORBIDDEN",
+                message: "forbidden"
+            ))))
+        })
+
+        await assertAPIError(.accountDeletionPending) {
+            _ = try await pending.authenticate(
+                authorizationCode: "one-time-code",
+                codeVerifier: String(repeating: "a", count: 43)
+            )
+        }
+        await assertAPIError(.unexpectedResponse(statusCode: 403)) {
+            _ = try await otherForbidden.authenticate(
+                authorizationCode: "one-time-code",
+                codeVerifier: String(repeating: "a", count: 43)
+            )
+        }
+    }
+
+    func testDeleteAccountSendsAuthenticatedDeleteAndKeepsTokenOnSuccess() async throws {
+        let recorder = RequestRecorder()
+        let tokenStore = MemoryAccessTokenStore(token: .init(
+            value: "delete-token", expiresAt: now.addingTimeInterval(60)
+        ))
+        let transport = RecordingClientTransport { request, body, baseURL, operationID in
+            await recorder.record(request: request, hasBody: body != nil, baseURL: baseURL, operationID: operationID)
+            return (HTTPResponse(status: .noContent), nil)
+        }
+
+        try await makeTransportClient(tokenStore: tokenStore, transport: transport).deleteAccount()
+
+        let requests = await recorder.requests()
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(requests.first?.request.method, .delete)
+        XCTAssertEqual(requests.first?.request.path, "/api/v1/accounts/me")
+        XCTAssertEqual(requests.first?.request.headerFields[.authorization], "Bearer delete-token")
+        let token = await tokenStore.currentToken()
+        XCTAssertEqual(token?.value, "delete-token")
+    }
+
+    func testDeleteAccountMapsUnauthorizedBusyAndFailures() async throws {
+        func errorBody(_ code: Int, _ status: String) -> HTTPBody {
+            HTTPBody(Data(#"{"error":{"code":\#(code),"status":"\#(status)","message":"m","details":[]}}"#.utf8))
+        }
+        let json: HTTPFields = [.contentType: "application/json"]
+        var busyFields = json
+        busyFields[HTTPField.Name("Retry-After")!] = "1"
+
+        let unauthorizedTokenStore = MemoryAccessTokenStore(token: .init(
+            value: "delete-token", expiresAt: now.addingTimeInterval(60)
+        ))
+        await assertAPIError(.authenticationRequired) {
+            try await self.makeTransportClient(tokenStore: unauthorizedTokenStore, transport: RecordingClientTransport { _, _, _, _ in
+                (HTTPResponse(status: .unauthorized, headerFields: json), errorBody(401, "AUTH_INVALID_ACCESS_TOKEN"))
+            }).deleteAccount()
+        }
+        let deletedToken = await unauthorizedTokenStore.currentToken()
+        XCTAssertNil(deletedToken)
+
+        let cases: [(HTTPResponse, HTTPBody?, MosemoAPIError)] = [
+            (HTTPResponse(status: .serviceUnavailable, headerFields: busyFields), errorBody(503, "AUTH_ACCOUNT_BUSY"),
+             .retryableServerError(statusCode: 503, retryAfter: 1)),
+            (HTTPResponse(status: .internalServerError, headerFields: json), errorBody(500, "INTERNAL_SERVER_ERROR"),
+             .serverError(statusCode: 500)),
+            (HTTPResponse(status: .badGateway), nil, .serverError(statusCode: 502)),
+        ]
+        for (response, body, expected) in cases {
+            let tokenStore = MemoryAccessTokenStore(token: .init(
+                value: "delete-token", expiresAt: now.addingTimeInterval(60)
+            ))
+            await assertAPIError(expected) {
+                try await self.makeTransportClient(tokenStore: tokenStore, transport: RecordingClientTransport { _, _, _, _ in
+                    (response, body)
+                }).deleteAccount()
+            }
+            let token = await tokenStore.currentToken()
+            XCTAssertEqual(token?.value, "delete-token")
+        }
+
+        await assertAPIError(.networkUnavailable) {
+            try await self.makeTransportClient(
+                tokenStore: MemoryAccessTokenStore(token: .init(value: "delete-token", expiresAt: self.now.addingTimeInterval(60))),
+                transport: RecordingClientTransport { _, _, _, _ in throw URLError(.notConnectedToInternet) }
+            ).deleteAccount()
+        }
+    }
+
+    func testDeleteAccountStopsWithoutToken() async {
+        let recorder = RequestRecorder()
+        let transport = RecordingClientTransport { request, body, baseURL, operationID in
+            await recorder.record(request: request, hasBody: body != nil, baseURL: baseURL, operationID: operationID)
+            return (HTTPResponse(status: .noContent), nil)
+        }
+
+        await assertAPIError(.authenticationRequired) {
+            try await self.makeTransportClient(tokenStore: MemoryAccessTokenStore(), transport: transport).deleteAccount()
+        }
+
+        let requests = await recorder.requests()
+        XCTAssertTrue(requests.isEmpty)
+    }
+
     private func makeClient(
         tokenStore: any AccessTokenStoring = MemoryAccessTokenStore(),
         exchange: @escaping MockGeneratedAPI.Exchange = { _ in
@@ -1946,6 +2059,12 @@ private struct MockGeneratedAPI: APIProtocol {
     func labelsList(
         _ input: Operations.LabelsList.Input
     ) async throws -> Operations.LabelsList.Output {
+        .undocumented(statusCode: 500, .init())
+    }
+
+    func accountsDeleteMe(
+        _ input: Operations.AccountsDeleteMe.Input
+    ) async throws -> Operations.AccountsDeleteMe.Output {
         .undocumented(statusCode: 500, .init())
     }
 }
