@@ -6,6 +6,14 @@ struct ChatAnsweredQuestion: Identifiable, Equatable {
     let id: UUID
     let text: String
     let answer: String
+    /// Kept in memory only, like the answer.
+    var evidence: [AgentEvidence] = []
+}
+
+extension ChatAnsweredQuestion {
+    init(_ question: AgentQuestion) {
+        self.init(id: question.id, text: question.text, answer: question.answerText, evidence: question.evidence)
+    }
 }
 
 /// A question the server has not answered yet. It lives only on this device, in memory.
@@ -138,9 +146,7 @@ final class ActivityChatViewModel: ObservableObject {
             let loaded = try await service.agentConversation(id: serverID)
             guard !Task.isCancelled, let index = index(of: localID) else { return }
             conversations[index].title = loaded.title
-            let serverQuestions = loaded.questions.map {
-                ChatAnsweredQuestion(id: $0.id, text: $0.text, answer: $0.answerText)
-            }
+            let serverQuestions = loaded.questions.map(ChatAnsweredQuestion.init)
             // A response that left before a local answer arrived must not drop that answer.
             let loadedIDs = Set(serverQuestions.map(\.id))
             conversations[index].questions = serverQuestions
@@ -301,7 +307,7 @@ final class ActivityChatViewModel: ObservableObject {
         }
         guard let index = index(of: targetID) else { return }
         if !conversations[index].questions.contains(where: { $0.id == question.id }) {
-            conversations[index].questions.append(.init(id: question.id, text: question.text, answer: question.answerText))
+            conversations[index].questions.append(.init(question))
         }
         if targetID == localID { conversations[index].pending = nil }
         await loadConversations()

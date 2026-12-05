@@ -31,6 +31,8 @@
 		2000000000000000000000C1 /* ActivityChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3000000000000000000000C1 /* ActivityChatView.swift */; };
 		2000000000000000000000C2 /* ActivityChatViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3000000000000000000000C2 /* ActivityChatViewModel.swift */; };
 		2000000000000000000000C3 /* ActivityChatInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3000000000000000000000C3 /* ActivityChatInput.swift */; };
+		2000000000000000000000C4 /* AnswerEvidencePresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3000000000000000000000C4 /* AnswerEvidencePresentation.swift */; };
+		2000000000000000000000C5 /* AnswerEvidenceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3000000000000000000000C5 /* AnswerEvidenceView.swift */; };
 		2000000000000000000000F1 /* FocusSessionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3000000000000000000000F1 /* FocusSessionView.swift */; };
 		2000000000000000000000F2 /* FocusSessionViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3000000000000000000000F2 /* FocusSessionViewModel.swift */; };
 /* End PBXBuildFile section */
@@ -62,6 +64,8 @@
 		3000000000000000000000C1 /* ActivityChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivityChatView.swift; sourceTree = "<group>"; };
 		3000000000000000000000C2 /* ActivityChatViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivityChatViewModel.swift; sourceTree = "<group>"; };
 		3000000000000000000000C3 /* ActivityChatInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivityChatInput.swift; sourceTree = "<group>"; };
+		3000000000000000000000C4 /* AnswerEvidencePresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnswerEvidencePresentation.swift; sourceTree = "<group>"; };
+		3000000000000000000000C5 /* AnswerEvidenceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnswerEvidenceView.swift; sourceTree = "<group>"; };
 		3000000000000000000000F1 /* FocusSessionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocusSessionView.swift; sourceTree = "<group>"; };
 		3000000000000000000000F2 /* FocusSessionViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocusSessionViewModel.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -105,6 +109,8 @@
 				3000000000000000000000C3 /* ActivityChatInput.swift */,
 				3000000000000000000000C2 /* ActivityChatViewModel.swift */,
 				3000000000000000000000C1 /* ActivityChatView.swift */,
+				3000000000000000000000C4 /* AnswerEvidencePresentation.swift */,
+				3000000000000000000000C5 /* AnswerEvidenceView.swift */,
 				300000000000000000000032 /* ApplicationWindowContextClient.swift */,
 				300000000000000000000012 /* CollectorViewModel.swift */,
 				300000000000000000000013 /* ChromeAppleEventClient.swift */,
@@ -225,6 +231,8 @@
 				2000000000000000000000C3 /* ActivityChatInput.swift in Sources */,
 				2000000000000000000000C2 /* ActivityChatViewModel.swift in Sources */,
 				2000000000000000000000C1 /* ActivityChatView.swift in Sources */,
+				2000000000000000000000C4 /* AnswerEvidencePresentation.swift in Sources */,
+				2000000000000000000000C5 /* AnswerEvidenceView.swift in Sources */,
 				200000000000000000000032 /* ApplicationWindowContextClient.swift in Sources */,
 				200000000000000000000012 /* CollectorViewModel.swift in Sources */,
 				200000000000000000000013 /* ChromeAppleEventClient.swift in Sources */,
