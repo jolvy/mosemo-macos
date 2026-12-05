@@ -7,7 +7,7 @@ enum LabelReviewSelectionDTO: Equatable, Sendable {
 }
 
 enum LabelReviewProposalDTO: Equatable, Sendable {
-    case ready(LabelReviewSelectionDTO)
+    case ready(LabelReviewSelectionDTO, strength: LabelReviewProposalStrength = .strong)
     case waiting
     case processing
     case failed
@@ -147,9 +147,9 @@ struct LiveLabelReviewFetcher: LabelReviewFetching {
                   id == segment.id, version == segment.version else { return nil }
             let proposal: LabelReviewProposalDTO
             switch remoteProposal {
-            case .readyLabel(let labelID):
+            case .readyLabel(let labelID, let strength):
                 guard labelIDs.contains(labelID) else { throw LabelReviewFetchError.missingLabel }
-                proposal = .ready(.label(id: labelID))
+                proposal = .ready(.label(id: labelID), strength: strength == .weak ? .weak : .strong)
             case .readyUnclassified: proposal = .ready(.unclassified)
             case .waiting: proposal = .waiting
             case .processing: proposal = .processing
@@ -230,7 +230,7 @@ struct MockLabelReviewFetcher: LabelReviewFetching {
             segments: [
                 segment(1, 544, 552, "Chrome", "Mosemo API 설계 문서", .ready(.label(id: coding))),
                 segment(2, 552, 560, "Xcode", "AuthCoordinator.swift", .ready(.label(id: coding))),
-                segment(3, 560, 568, "Chrome", "Swift OpenAPI 문서", .ready(.label(id: coding))),
+                segment(3, 560, 568, "Chrome", "Swift OpenAPI 문서", .ready(.label(id: coding), strength: .weak)),
                 segment(4, 574, 580, "Slack", "팀 채널", .ready(.label(id: communication))),
                 segment(5, 580, 585, "Mail", "디자인 피드백", .ready(.label(id: communication))),
                 segment(6, 593, 601, "Safari", "자료 검색", .ready(.unclassified)),

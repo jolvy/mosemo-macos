@@ -4093,6 +4093,10 @@ internal enum Components {
             ///
             /// - Remark: Generated from `#/components/schemas/ReadyLabelProposalResponse/status`.
             internal var status: Components.Schemas.ReadyLabelProposalResponse.StatusPayload
+            /// 라벨 제안의 강도입니다. 일반 제안은 strong, 약한 제안은 weak이고 미분류 제안이면 null입니다.
+            ///
+            /// - Remark: Generated from `#/components/schemas/ReadyLabelProposalResponse/strength`.
+            internal var strength: OpenAPIRuntime.OpenAPIValueContainer
             /// 제안 생성 시각입니다.
             ///
             /// - Remark: Generated from `#/components/schemas/ReadyLabelProposalResponse/suggestedAt`.
@@ -4102,19 +4106,23 @@ internal enum Components {
             /// - Parameters:
             ///   - selection: AI가 제안한 활성 라벨 또는 미분류입니다.
             ///   - status: AI 제안이 준비된 상태입니다.
+            ///   - strength: 라벨 제안의 강도입니다. 일반 제안은 strong, 약한 제안은 weak이고 미분류 제안이면 null입니다.
             ///   - suggestedAt: 제안 생성 시각입니다.
             internal init(
                 selection: Components.Schemas.ReadyLabelProposalResponse.SelectionPayload,
                 status: Components.Schemas.ReadyLabelProposalResponse.StatusPayload,
+                strength: OpenAPIRuntime.OpenAPIValueContainer,
                 suggestedAt: Foundation.Date
             ) {
                 self.selection = selection
                 self.status = status
+                self.strength = strength
                 self.suggestedAt = suggestedAt
             }
             internal enum CodingKeys: String, CodingKey {
                 case selection
                 case status
+                case strength
                 case suggestedAt
             }
         }

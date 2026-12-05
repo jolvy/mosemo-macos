@@ -16,7 +16,8 @@ extension LabelReviewSelection {
 extension LabelReviewProposal {
     func title(in labels: [LabelReviewLabel]) -> String {
         switch self {
-        case .ready(let selection): selection.title(in: labels)
+        case .ready(let selection, _):
+            isWeak ? "\(selection.title(in: labels)) · 약함" : selection.title(in: labels)
         case .waiting: "진행 중"
         case .processing: "진행 중"
         case .failed: "제안 실패"
@@ -72,6 +73,8 @@ final class LabelReviewViewModel: ObservableObject {
     @Published private(set) var canRetrySubmission = false
     @Published private(set) var conflictedDrafts: [LabelReviewConflictedDraft] = []
     @Published private(set) var refreshError: String?
+    /// The segments fixed when the user asked to confirm the rest as unclassified.
+    @Published private(set) var unclassifiedConfirmationTargets: [LabelReviewDecision]?
 
     private let fetcher: any LabelReviewFetching
     private let writer: any LabelConfirmationWriting
@@ -360,6 +363,37 @@ final class LabelReviewViewModel: ObservableObject {
             $0.proposal.selection != nil && selection(for: $0) == $0.proposal.selection
         }
         return unchanged ? "\(group.segments.count)건 확정" : "\(group.segments.count)건 선택대로 확정"
+    }
+
+    var canConfirmRemainingAsUnclassified: Bool {
+        review != nil && loadState == .loaded && retryConflictReview == nil
+            && !isSubmitting && segmentCount > 0
+    }
+
+    /// Fixes the current pending segments by id and version before the confirmation dialog appears.
+    func requestUnclassifiedConfirmation() {
+        guard canConfirmRemainingAsUnclassified, let review else { return }
+        unclassifiedConfirmationTargets = review.pendingSegments.map {
+            LabelReviewDecision(segmentID: $0.id, segmentVersion: $0.version, selection: .unclassified)
+        }
+    }
+
+    func cancelUnclassifiedConfirmation() {
+        unclassifiedConfirmationTargets = nil
+    }
+
+    /// Sends the fixed targets that are still pending with the same version, whatever their proposal or draft.
+    func confirmRemainingAsUnclassified() async {
+        guard let targets = unclassifiedConfirmationTargets else { return }
+        unclassifiedConfirmationTargets = nil
+        guard let review, canConfirmRemainingAsUnclassified else { return }
+        let decisions = targets.filter { target in
+            review.pendingSegments.contains { $0.id == target.segmentID && $0.version == target.segmentVersion }
+        }.map {
+            LabelConfirmationDecision(segmentID: $0.segmentID, segmentVersion: $0.segmentVersion, selection: .unclassified)
+        }
+        guard !decisions.isEmpty else { return }
+        await submit(decisions, to: review)
     }
 
     func confirmSelectedGroups() async {

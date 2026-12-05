@@ -147,6 +147,9 @@ jq -e '
     (.components.schemas.QuestionRequest.required | index("conversationId") != null) and
     (.components.schemas.QuestionRequest.properties.conversationId.anyOf
         | map(.type) | sort == ["null", "string"]) and
+    (.components.schemas.ReadyLabelProposalResponse.required | index("strength") != null) and
+    (.components.schemas.ReadyLabelProposalResponse.properties.strength.anyOf
+        | map(.type) | sort == ["null", "string"]) and
     (.components.schemas.AnswerResponse.properties.evidence.items.discriminator.propertyName == "kind") and
     (["LapsePatternEvidenceResponse", "LapseContextEvidenceResponse", "UsageEvidenceResponse",
       "TargetTransitionsEvidenceResponse"] | all(. as $schema | $document.components.schemas[$schema] != null))
@@ -169,6 +172,8 @@ jq '
     # The generator drops an anyOf with a null branch; an untyped value keeps the required key so a new
     # conversation can send an explicit null.
     .components.schemas.QuestionRequest.properties.conversationId |= del(.anyOf) |
+    # The same applies to strength; an unknown or null strength must not fail the whole label state.
+    .components.schemas.ReadyLabelProposalResponse.properties.strength |= del(.anyOf) |
     # An unknown evidence kind must not fail the whole answer, so items are read loosely. The evidence
     # schemas stay generated through filter.schemas for clients that read them.
     .components.schemas.AnswerResponse.properties.evidence.items |= {description: "답변 근거 항목입니다."} |
