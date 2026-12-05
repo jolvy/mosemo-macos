@@ -23,4 +23,14 @@ public enum MosemoAPIError: Error, Equatable, Sendable {
     /// Zero-based positions in the sent batch whose `observedAt` the server refused (HTTP 422).
     case activityRecordsOutsideAcceptanceWindow(indices: [Int])
     case activityQueueStorageFailed
+    /// `AGENT_CONVERSATION_NOT_FOUND` (404).
+    case agentConversationNotFound
+    /// `AGENT_QUESTION_CONFLICT` (409): the question id was already used for a different question.
+    case agentQuestionConflict
+    /// `AGENT_CONVERSATION_BUSY` (409): an answer is being made in the conversation.
+    case agentConversationBusy
+    /// `AGENT_USAGE_DENIED` (402).
+    case agentUsageDenied
+    /// `AGENT_ANSWER_UNAVAILABLE` (503).
+    case agentAnswerUnavailable
 }

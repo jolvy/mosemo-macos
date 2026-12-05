@@ -133,7 +133,8 @@ AES-GCM으로 본문을 암호화한다. 암호화 키는 Debug·Release 모두 
 | 생성 모드 | `types`, `client` |
 | 접근 수준 | `internal` |
 | 이름 전략 | `idiomatic` |
-| 포함 operation | token 교환, 현재 계정 조회, 라벨 목록·검토 타임라인·구간 상태 조회, Device 등록, 활동 레코드 생성, 관찰 타임라인 조회 |
+| 포함 operation | token 교환, 현재 계정 조회, 라벨 목록·검토 타임라인·구간 상태 조회, Device 등록, 활동 레코드 생성, 관찰 타임라인 조회, 활동 에이전트 질문·대화 목록·대화 조회·대화 삭제 |
+| 포함 schema | 활동 에이전트 근거 형식 4개(`LapsePatternEvidenceResponse`, `LapseContextEvidenceResponse`, `UsageEvidenceResponse`, `TargetTransitionsEvidenceResponse`) |
 | generator | `1.13.0` |
 | runtime | `1.12.0` |
 | URLSession transport | `1.3.0` |
@@ -145,7 +146,8 @@ AES-GCM으로 본문을 암호화한다. 암호화 키는 Debug·Release 모두 
 `POST /api/v1/devices`, `POST /api/v1/activities`,
 `GET /api/v1/labels`, `GET /api/v1/activities/label-timeline`,
 `GET /api/v1/activities/segments/{segment_id}/label-state`,
-`GET /api/v1/activities/timeline`이다.
+`GET /api/v1/activities/timeline`, `POST /api/v1/agent/questions`,
+`GET /api/v1/agent/conversations`, `GET`·`DELETE /api/v1/agent/conversations/{conversation_id}`이다.
 
 초기에는 build-tool plugin에서 빌드할 때마다 코드를 생성하려 했다. 실제 Xcode
 Debug build에서 plugin 검증 단계가 실패해 command plugin으로 미리 생성한
@@ -265,6 +267,23 @@ API용 `URLSession`은 ephemeral configuration을 사용한다. request timeout�
 30초, resource timeout은 60초이며 URL cache와 cookie storage를 사용하지 않는다.
 OAuth cookie는 API transport가 아니라 시스템 browser session의 책임이다.
 
+### 활동 에이전트
+
+`ActivityAgentServing`이 질문 보내기, 대화 목록·조회·삭제를 공개한다. 서버는 답변을 다
+만든 뒤 한 번에 응답하고 처리 상한이 45초이므로, 질문만 request·resource timeout 60초의
+별도 ephemeral 세션(`agentQuestionSessionConfiguration()`)으로 보낸다.
+
+- 새 대화의 첫 질문은 요청 본문에 `"conversationId": null`을 실어 보낸다. 생성기가
+  null 분기가 있는 `anyOf`를 건너뛰므로 `update_openapi.sh`가 이 속성을 타입 없는 값
+  (`OpenAPIValueContainer`)으로 정규화해 필수 키를 유지한다.
+- `answer.evidence` 항목은 서버가 종류를 늘릴 수 있으므로 생성기 입력에서 타입 없는 값으로
+  읽는다. 모르는 `kind`가 섞여도 답변 전체가 실패하지 않는다. 근거 형식 4개는
+  `filter.schemas`로 생성 코드에 남긴다. 지금은 답변 문장만 앱 모델로 변환한다.
+- 자동 재전송은 화면 모델(`ActivityChatViewModel`)이 맡는다. timeout·네트워크 오류는 2초
+  뒤 최대 3번, `AGENT_CONVERSATION_BUSY`는 2초 간격 최대 50번 다시 보내며 같은 질문
+  `id`·`text`·`conversationId`를 쓴다. 두 횟수는 따로 센다.
+- 대화, 질문·답변 문장, 입력 중인 글은 메모리에만 두고 파일·DB·UserDefaults에 쓰지 않는다.
+
 ## 오류 변환
 
 UI는 HTTP status나 생성 response enum을 직접 판단하지 않는다.
@@ -286,6 +305,13 @@ UI는 HTTP status나 생성 response enum을 직접 판단하지 않는다.
 | 기타 URL 오류 | `networkUnavailable` | 인증 및 pending 등록 상태 보존 |
 | 예상하지 못한 HTTP 응답 | `unexpectedResponse(statusCode:)` | status 보존 |
 | 저장소 실패 | `credentialStorageFailed` | 자격 증명 상태를 성공으로 표시하지 않음 |
+| 에이전트 401 | `authenticationRequired` | token 삭제, 화면은 `authenticationFailed`로 로그아웃 |
+| 에이전트 404 `AGENT_CONVERSATION_NOT_FOUND` | `agentConversationNotFound` | 대화를 목록에서 뺌 |
+| 에이전트 409 `AGENT_QUESTION_CONFLICT` | `agentQuestionConflict` | 「다시 보내기」는 새 질문 `id` 사용 |
+| 에이전트 409 `AGENT_CONVERSATION_BUSY` | `agentConversationBusy` | 질문은 2초 간격 최대 50번 재전송, 삭제는 재시도하지 않음 |
+| 에이전트 402 `AGENT_USAGE_DENIED` | `agentUsageDenied` | 재시도하지 않음 |
+| 에이전트 503 `AGENT_ANSWER_UNAVAILABLE` | `agentAnswerUnavailable` | 재시도하지 않음 |
+| 에이전트 422 | `validationFailed` | 재시도하지 않음 |
 
 형식이 깨진 오류 본문도 서버의 `detail` 문자열에 의존하지 않고 operation과
 HTTP status로 분류한다. HTTP 응답을 받기 전에 발생한 알 수 없는 실패는 현재
@@ -344,7 +370,7 @@ scripts/update_openapi.sh
 1. 기본 모드에서는 상위 계약과 서버 스냅샷이 같은지 확인한다. 지정 경로 모드에서는 해당 서버 스냅샷을 직접 읽고, OpenAPI 3.1 및 필수 operation·응답·Device 등록 header·활동 응답을 검증한다.
    `CapturedText.originalByteLength`와 선택 가능한 응답 필드를 생성기 입력에서 정규화한다.
 2. 기존 `GeneratedSources`를 임시 위치에 백업한다.
-3. generator가 nullable `endedAt`을 누락하지 않도록 임시 입력에서 해당 속성을 optional date-time으로 정규화한다. 서버 계약 파일은 수정하지 않는다.
+3. generator가 nullable `endedAt`을 누락하지 않도록 임시 입력에서 해당 속성을 optional date-time으로 정규화한다. 질문의 `conversationId`와 답변 근거 항목은 타입 없는 값으로 정규화한다. 서버 계약 파일은 수정하지 않는다.
 4. generator 입력용 `Sources/MosemoAPI/openapi.json` 링크를 임시로 만든다.
 5. command plugin으로 Swift 코드를 생성한다.
 6. `MosemoAPI` target build와 전체 `swift test`를 실행한다.
@@ -376,6 +402,8 @@ checkout한 서버 저장소의 계약 파일을 상위 계약으로 복사한�
 - Device 등록 상태의 최초 저장, 성공 후 재실행, 응답 유실 재시도, 계정별 분리,
   401·일시적 실패 보존
 - timeout과 network 오류 변환
+- 활동 에이전트 질문의 `conversationId` null 직렬화, 모르는 근거 `kind` 허용, 60초 세션,
+  `error.status`별 오류 매핑과 대화 목록·조회·삭제 경로
 
 CI 완료 조건은 다음과 같다.
 

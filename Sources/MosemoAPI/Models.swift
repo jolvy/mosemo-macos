@@ -171,3 +171,56 @@ public protocol FocusSessionServing: Sendable {
     func completeFocusSession(id: UUID, endedAt: Date, workSeconds: Int, labelID: UUID, description: String) async throws -> FocusSessionRecord
     func listFocusSessions(date: TimelineDate) async throws -> [FocusSessionRecord]
 }
+
+/// A question the agent answered. Answer evidence is not exposed yet.
+public struct AgentQuestion: Equatable, Sendable, Identifiable {
+    public let id: UUID
+    public let conversationID: UUID
+    public let text: String
+    public let askedAt: Date
+    public let answerText: String
+
+    public init(id: UUID, conversationID: UUID, text: String, askedAt: Date, answerText: String) {
+        self.id = id
+        self.conversationID = conversationID
+        self.text = text
+        self.askedAt = askedAt
+        self.answerText = answerText
+    }
+}
+
+public struct AgentConversationSummary: Equatable, Sendable, Identifiable {
+    public let id: UUID
+    public let title: String
+    public let createdAt: Date
+    public let lastAskedAt: Date
+
+    public init(id: UUID, title: String, createdAt: Date, lastAskedAt: Date) {
+        self.id = id
+        self.title = title
+        self.createdAt = createdAt
+        self.lastAskedAt = lastAskedAt
+    }
+}
+
+public struct AgentConversation: Equatable, Sendable, Identifiable {
+    public let id: UUID
+    public let title: String
+    public let createdAt: Date
+    public let questions: [AgentQuestion]
+
+    public init(id: UUID, title: String, createdAt: Date, questions: [AgentQuestion]) {
+        self.id = id
+        self.title = title
+        self.createdAt = createdAt
+        self.questions = questions
+    }
+}
+
+public protocol ActivityAgentServing: Sendable {
+    /// Sends `conversationID` as an explicit JSON null for a new conversation.
+    func askAgentQuestion(id: UUID, conversationID: UUID?, text: String) async throws -> AgentQuestion
+    func listAgentConversations() async throws -> [AgentConversationSummary]
+    func agentConversation(id: UUID) async throws -> AgentConversation
+    func deleteAgentConversation(id: UUID) async throws
+}
