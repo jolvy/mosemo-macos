@@ -636,7 +636,9 @@ extension LiveMosemoAPIClient: LabelReviewReading {
                             guard let labelID = UUID(uuidString: label.labelId) else {
                                 throw MosemoAPIError.unexpectedResponse(statusCode: 200)
                             }
-                            proposal = .readyLabel(labelID)
+                            // null or an unknown strength reads as a regular proposal.
+                            let isWeak = ready.strength.value as? String == "weak"
+                            proposal = .readyLabel(labelID, strength: isWeak ? .weak : .strong)
                         case .unclassified:
                             proposal = .readyUnclassified
                         }

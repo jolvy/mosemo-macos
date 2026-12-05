@@ -1569,8 +1569,12 @@ final class MosemoAPITests: XCTestCase {
         let labelID = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
         let version = String(repeating: "a", count: 64)
         let responses: [(String, RemoteLabelProposal)] = [
-            (#"{"status":"ready","selection":{"kind":"label","labelId":"22222222-2222-2222-2222-222222222222"},"suggestedAt":"2026-09-27T00:00:00Z","strength":"weak"}"#, .readyLabel(labelID)),
+            (#"{"status":"ready","selection":{"kind":"label","labelId":"22222222-2222-2222-2222-222222222222"},"suggestedAt":"2026-09-27T00:00:00Z","strength":"weak"}"#, .readyLabel(labelID, strength: .weak)),
+            (#"{"status":"ready","selection":{"kind":"label","labelId":"22222222-2222-2222-2222-222222222222"},"suggestedAt":"2026-09-27T00:00:00Z","strength":"strong"}"#, .readyLabel(labelID, strength: .strong)),
+            (#"{"status":"ready","selection":{"kind":"label","labelId":"22222222-2222-2222-2222-222222222222"},"suggestedAt":"2026-09-27T00:00:00Z","strength":null}"#, .readyLabel(labelID, strength: .strong)),
+            (#"{"status":"ready","selection":{"kind":"label","labelId":"22222222-2222-2222-2222-222222222222"},"suggestedAt":"2026-09-27T00:00:00Z","strength":"other"}"#, .readyLabel(labelID, strength: .strong)),
             (#"{"status":"ready","selection":{"kind":"unclassified"},"suggestedAt":"2026-09-27T00:00:00Z","strength":null}"#, .readyUnclassified),
+            (#"{"status":"ready","selection":{"kind":"unclassified"},"suggestedAt":"2026-09-27T00:00:00Z","strength":"weak"}"#, .readyUnclassified),
             (#"{"status":"waiting"}"#, .waiting),
             (#"{"status":"processing"}"#, .processing),
             (#"{"status":"failed"}"#, .failed),

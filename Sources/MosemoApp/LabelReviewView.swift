@@ -4,6 +4,8 @@ import MosemoAPI
 
 struct LabelReviewView: View {
     @ObservedObject var viewModel: LabelReviewViewModel
+    @State private var isConfirmingUnclassified = false
+    @State private var unclassifiedConfirmationCount = 0
 
     private var selectedDateBinding: Binding<Date> {
         Binding(
@@ -32,8 +34,27 @@ struct LabelReviewView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
+                Button("남은 \(viewModel.segmentCount)개 구간 미분류로 확정") {
+                    viewModel.requestUnclassifiedConfirmation()
+                    if let count = viewModel.unclassifiedConfirmationTargets?.count {
+                        unclassifiedConfirmationCount = count
+                        isConfirmingUnclassified = true
+                    }
+                }
+                .disabled(!viewModel.canConfirmRemainingAsUnclassified)
+                .accessibilityIdentifier("review-confirm-remaining-unclassified")
             }
             .disabled(viewModel.isSubmitting)
+            .alert(
+                "남은 \(unclassifiedConfirmationCount)개 구간을 모두 미분류로 확정할까요?",
+                isPresented: $isConfirmingUnclassified
+            ) {
+                Button("취소", role: .cancel) { viewModel.cancelUnclassifiedConfirmation() }
+                    .keyboardShortcut(.defaultAction)
+                Button("미분류로 확정") { Task { await viewModel.confirmRemainingAsUnclassified() } }
+            } message: {
+                Text("라벨을 골라 둔 구간도 미분류로 확정됩니다.")
+            }
 
             if let message = viewModel.refreshError {
                 HStack {
@@ -273,6 +294,11 @@ private struct LabelReviewGroupRow: View {
                                     .font(.caption).foregroundStyle(.orange)
                                     .accessibilityIdentifier("review-unclassified-\(group.id.uuidString)")
                             }
+                            if group.weakProposalCount > 0 {
+                                Text("약한 제안 \(group.weakProposalCount)건")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                    .accessibilityIdentifier("review-weak-\(group.id.uuidString)")
+                            }
                         }
                         Text("\(group.segments.count)개 구간").font(.caption).foregroundStyle(.secondary)
                     }.frame(width: 330, alignment: .leading)
@@ -424,7 +450,7 @@ private struct LabelReviewProposalBadge: View {
 
     private var color: Color {
         switch proposal {
-        case .ready: .blue
+        case .ready: proposal.isWeak ? .secondary : .blue
         case .waiting, .processing: .orange
         case .failed: .red
         }
