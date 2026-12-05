@@ -15,6 +15,17 @@ final class LabelReviewStateTests: XCTestCase {
         XCTAssertEqual(review.groups[6].proposal, .waiting)
     }
 
+    func testWeakProposalJoinsAdjacentGroupWithTheSameLabel() {
+        let review = LabelReviewState(snapshot: LabelReviewSnapshot(response: weakReviewResponse(
+            [.ready(.label(id: weakReviewCoding)), .ready(.label(id: weakReviewCoding), strength: .weak),
+             .ready(.label(id: weakReviewCoding))]
+        )))
+
+        XCTAssertEqual(review.groups.map { $0.segments.count }, [3])
+        XCTAssertEqual(review.groups[0].weakProposalCount, 1)
+        XCTAssertFalse(review.groups[0].proposal.isWeak)
+    }
+
     func testPinnedGroupDoesNotAbsorbNewAdjacentSegmentAndCanBeUnpinned() {
         let response = MockLabelReviewFetcher.demo.response
         let review = LabelReviewState(snapshot: LabelReviewSnapshot(response: response))
@@ -869,6 +880,211 @@ final class LabelReviewViewModelTests: XCTestCase {
         XCTAssertTrue(model.submissionMessage?.contains("최신 목록") == true)
     }
 
+    func testWeakProposalTitlesStayServerDrivenWhenTheChoiceChanges() async {
+        let response = weakReviewResponse([
+            .ready(.label(id: weakReviewCoding)), .ready(.label(id: weakReviewCoding)),
+            .ready(.label(id: weakReviewCoding), strength: .weak),
+        ] + [.ready(.label(id: weakReviewCommunication), strength: .weak),
+             .ready(.label(id: weakReviewCommunication), strength: .weak)], gapAfter: 2)
+        let model = LabelReviewViewModel(fetcher: MockLabelReviewFetcher(response: response), writer: RecordingLabelConfirmationWriter())
+        await model.load()
+
+        XCTAssertEqual(model.groups.map { $0.segments.count }, [3, 2])
+        let mixed = model.groups[0]
+        XCTAssertEqual(mixed.segments[0].proposal.title(in: model.labels), "코딩")
+        XCTAssertEqual(mixed.segments[2].proposal.title(in: model.labels), "코딩 · 약함")
+        XCTAssertFalse(mixed.proposal.isWeak)
+        XCTAssertEqual(mixed.proposal.title(in: model.labels), "코딩")
+        XCTAssertEqual(mixed.weakProposalCount, 1)
+        XCTAssertTrue(model.groups[1].proposal.isWeak)
+        XCTAssertEqual(model.groups[1].proposal.title(in: model.labels), "소통 · 약함")
+        XCTAssertEqual(model.groups[1].weakProposalCount, 2)
+
+        model.setSelection(.label(id: weakReviewCommunication), for: mixed.segments[2])
+
+        let changed = model.groups.first { $0.segments.contains { $0.id == mixed.segments[2].id } }!
+        XCTAssertEqual(changed.segments.first { $0.id == mixed.segments[2].id }?.proposal.title(in: model.labels), "코딩 · 약함")
+        XCTAssertEqual(changed.weakProposalCount, 1)
+    }
+
+    func testSelectAllIncludesWeakProposalsWithTheirProposedLabel() async {
+        let response = weakReviewResponse([
+            .ready(.label(id: weakReviewCoding)), .ready(.label(id: weakReviewCoding), strength: .weak),
+        ])
+        let writer = RecordingLabelConfirmationWriter()
+        let model = LabelReviewViewModel(fetcher: MockLabelReviewFetcher(response: response), writer: writer)
+        await model.load()
+
+        model.toggleAllGroups()
+        XCTAssertEqual(model.selectedSegmentCount, 2)
+        await model.confirmSelectedGroups()
+
+        let requests = await writer.recordedRequests()
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(requests[0].map(\.segmentID), response.segments.map(\.id))
+        XCTAssertEqual(requests[0].map(\.selection), [.label(weakReviewCoding), .label(weakReviewCoding)])
+    }
+
+    func testConfirmRemainingAsUnclassifiedSendsEveryPendingSegmentOnce() async {
+        let response = weakReviewResponse([
+            .ready(.label(id: weakReviewCoding)), .ready(.label(id: weakReviewCoding)),
+            .ready(.label(id: weakReviewCoding), strength: .weak), .waiting, .failed,
+        ])
+        let writer = RecordingLabelConfirmationWriter()
+        let model = LabelReviewViewModel(fetcher: MockLabelReviewFetcher(response: response), writer: writer)
+        await model.load()
+        model.setSelection(.label(id: weakReviewCommunication), for: model.groups[0].segments[1])
+
+        XCTAssertTrue(model.canConfirmRemainingAsUnclassified)
+        model.requestUnclassifiedConfirmation()
+        XCTAssertEqual(model.unclassifiedConfirmationTargets?.count, 5)
+        await model.confirmRemainingAsUnclassified()
+
+        let requests = await writer.recordedRequests()
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(requests[0].map(\.segmentID), response.segments.map(\.id))
+        XCTAssertEqual(requests[0].map(\.segmentVersion), response.segments.map(\.version))
+        XCTAssertTrue(requests[0].allSatisfy { $0.selection == .unclassified })
+        XCTAssertEqual(model.segmentCount, 0)
+        XCTAssertNil(model.unclassifiedConfirmationTargets)
+    }
+
+    func testConfirmRemainingAsUnclassifiedNeedsConfirmationAndPendingSegments() async {
+        let writer = RecordingLabelConfirmationWriter()
+        let model = LabelReviewViewModel(
+            fetcher: MockLabelReviewFetcher(response: weakReviewResponse([.waiting])), writer: writer
+        )
+        await model.load()
+        model.requestUnclassifiedConfirmation()
+        model.cancelUnclassifiedConfirmation()
+        await model.confirmRemainingAsUnclassified()
+        var requests = await writer.recordedRequests()
+        XCTAssertEqual(requests.count, 0)
+        XCTAssertEqual(model.segmentCount, 1)
+
+        let empty = LabelReviewViewModel(
+            fetcher: MockLabelReviewFetcher(response: LabelReviewResponseDTO(labels: [], segments: [])), writer: writer
+        )
+        await empty.load()
+        XCTAssertFalse(empty.canConfirmRemainingAsUnclassified)
+        empty.requestUnclassifiedConfirmation()
+        await empty.confirmRemainingAsUnclassified()
+        requests = await writer.recordedRequests()
+        XCTAssertEqual(requests.count, 0)
+    }
+
+    func testConfirmRemainingAsUnclassifiedIsBlockedWhileConflictRefreshIsPending() async {
+        let first = MockLabelReviewFetcher.demo.response
+        let fetcher = SequenceLabelReviewFetcher(results: [
+            .success(LabelReviewSnapshot(response: first)), .failure(.offline),
+        ])
+        let writer = RecordingLabelConfirmationWriter(failures: [
+            LabelConfirmationRejection(reason: .priorConfirmationConflict, failedIndex: 0)
+        ])
+        let model = LabelReviewViewModel(fetcher: fetcher, writer: writer)
+        await model.load()
+        model.requestUnclassifiedConfirmation()
+        await model.confirm(model.groups[0].segments[0])
+        XCTAssertEqual(model.retryActionTitle, "최신 상태 다시 조회")
+
+        XCTAssertFalse(model.canConfirmRemainingAsUnclassified)
+        await model.confirmRemainingAsUnclassified()
+        model.requestUnclassifiedConfirmation()
+        await model.confirmRemainingAsUnclassified()
+
+        let requests = await writer.recordedRequests()
+        XCTAssertEqual(requests.count, 1)
+    }
+
+    func testConfirmRemainingAsUnclassifiedKeepsTheCountFixedWhenTheButtonWasPressed() async {
+        let base = weakReviewResponse([.ready(.label(id: weakReviewCoding)), .waiting])
+        let added = weakReviewResponse([.ready(.label(id: weakReviewCoding)), .waiting, .failed])
+        let fetcher = SnapshotSequenceLabelReviewFetcher(responses: [base, added, added], confirmedByID: [:])
+        let writer = RecordingLabelConfirmationWriter()
+        let model = LabelReviewViewModel(fetcher: fetcher, writer: writer)
+        await model.load()
+
+        model.requestUnclassifiedConfirmation()
+        await model.activityUploaded()
+        XCTAssertEqual(model.segmentCount, 3)
+        await model.confirmRemainingAsUnclassified()
+
+        let requests = await writer.recordedRequests()
+        XCTAssertEqual(requests.map(\.count), [2])
+        XCTAssertEqual(requests[0].map(\.segmentID), base.segments.map(\.id))
+        XCTAssertEqual(model.review?.pendingSegments.map(\.id), [added.segments[2].id])
+    }
+
+    func testConfirmRemainingAsUnclassifiedSkipsSegmentsWhoseVersionChanged() async {
+        let base = weakReviewResponse([.ready(.label(id: weakReviewCoding)), .waiting])
+        let changed = base.segments[1]
+        let refreshed = LabelReviewResponseDTO(labels: base.labels, segments: [
+            base.segments[0],
+            LabelReviewSegmentDTO(
+                id: changed.id, version: String(repeating: "f", count: 64), startedAt: changed.startedAt,
+                endedAt: changed.endedAt, appName: changed.appName, context: changed.context, proposal: changed.proposal
+            ),
+        ])
+        let fetcher = SnapshotSequenceLabelReviewFetcher(responses: [base, refreshed, refreshed], confirmedByID: [:])
+        let writer = RecordingLabelConfirmationWriter()
+        let model = LabelReviewViewModel(fetcher: fetcher, writer: writer)
+        await model.load()
+
+        model.requestUnclassifiedConfirmation()
+        await model.activityUploaded()
+        await model.confirmRemainingAsUnclassified()
+
+        let requests = await writer.recordedRequests()
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(requests[0].map(\.segmentID), [base.segments[0].id])
+        XCTAssertEqual(model.review?.pendingSegments.map(\.id), [changed.id])
+    }
+
+    func testConflictedUnclassifiedConfirmationRefreshesAndKeepsTheChoice() async {
+        let base = weakReviewResponse([.ready(.label(id: weakReviewCoding)), .waiting])
+        let latest = LabelReviewResponseDTO(labels: base.labels, segments: [base.segments[1]])
+        let fetcher = SnapshotSequenceLabelReviewFetcher(responses: [base, latest], confirmedByID: [:])
+        let writer = RecordingLabelConfirmationWriter(failures: [
+            LabelConfirmationRejection(reason: .segmentChanged, failedIndex: 0)
+        ])
+        let model = LabelReviewViewModel(fetcher: fetcher, writer: writer)
+        await model.load()
+
+        model.requestUnclassifiedConfirmation()
+        await model.confirmRemainingAsUnclassified()
+
+        let requests = await writer.recordedRequests()
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(model.segmentCount, 1)
+        XCTAssertEqual(model.conflictedDrafts.map(\.id), [base.segments[0].id])
+        XCTAssertEqual(model.conflictedDrafts.map(\.selection), [.unclassified])
+        XCTAssertFalse(model.canRetrySubmission)
+    }
+
+    func testFailedUnclassifiedConfirmationKeepsSegmentsAndRetriesTheSameRequest() async {
+        let response = weakReviewResponse([
+            .ready(.label(id: weakReviewCoding), strength: .weak), .failed,
+        ])
+        let writer = RecordingLabelConfirmationWriter(failures: [
+            LabelConfirmationRejection(reason: .timelineBusy, failedIndex: nil)
+        ])
+        let model = LabelReviewViewModel(fetcher: MockLabelReviewFetcher(response: response), writer: writer)
+        await model.load()
+
+        model.requestUnclassifiedConfirmation()
+        await model.confirmRemainingAsUnclassified()
+        XCTAssertEqual(model.segmentCount, 2)
+        XCTAssertTrue(model.canRetrySubmission)
+        XCTAssertEqual(model.retryActionTitle, "다시 제출")
+
+        await model.retrySubmission()
+
+        let requests = await writer.recordedRequests()
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertEqual(requests[0], requests[1])
+        XCTAssertEqual(model.segmentCount, 0)
+    }
+
     func testEmptyFetchProducesLoadedEmptyModel() async {
         let response = LabelReviewResponseDTO(labels: [], segments: [])
         let viewModel = LabelReviewViewModel(fetcher: MockLabelReviewFetcher(response: response), writer: RecordingLabelConfirmationWriter())
@@ -889,6 +1105,34 @@ final class LabelReviewViewModelTests: XCTestCase {
         }
         XCTAssertTrue(condition())
     }
+}
+
+private let weakReviewCoding = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+private let weakReviewCommunication = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
+
+/// Contiguous five-minute segments, with a gap after the given index.
+private func weakReviewResponse(_ proposals: [LabelReviewProposalDTO], gapAfter: Int? = nil) -> LabelReviewResponseDTO {
+    var start = Date(timeIntervalSince1970: 1_800_000_000)
+    var segments: [LabelReviewSegmentDTO] = []
+    for (index, proposal) in proposals.enumerated() {
+        segments.append(LabelReviewSegmentDTO(
+            id: UUID(uuidString: String(format: "00000000-0000-0000-0001-%012d", index + 1))!,
+            version: String(repeating: String(index % 10), count: 64),
+            startedAt: start,
+            endedAt: start.addingTimeInterval(300),
+            appName: "Xcode",
+            context: .app(title: "Editor \(index + 1)"),
+            proposal: proposal
+        ))
+        start = start.addingTimeInterval(index == gapAfter ? 600 : 300)
+    }
+    return LabelReviewResponseDTO(
+        labels: [
+            LabelReviewLabelDTO(id: weakReviewCoding, displayName: "코딩"),
+            LabelReviewLabelDTO(id: weakReviewCommunication, displayName: "소통"),
+        ],
+        segments: segments
+    )
 }
 
 private enum LabelReviewFetchFailure: Error, Sendable {
@@ -1016,7 +1260,7 @@ final class LiveLabelReviewFetcherTests: XCTestCase {
             )
         }
         let proposals: [RemoteLabelProposal] = [
-            .readyLabel(labelID), .readyUnclassified, .waiting, .processing, .failed
+            .readyLabel(labelID, strength: .strong), .readyUnclassified, .waiting, .processing, .failed
         ]
         let states = Dictionary(uniqueKeysWithValues: zip(segments, proposals).map {
             ($0.id, RemoteSegmentLabelState.pending(id: $0.id, version: $0.version, proposal: $1))
@@ -1034,6 +1278,21 @@ final class LiveLabelReviewFetcherTests: XCTestCase {
         XCTAssertEqual(snapshot.segments.map(\.proposal), [
             .ready(.label(id: labelID)), .ready(.unclassified), .waiting, .processing, .failed
         ])
+    }
+
+    func testWeakLabelProposalKeepsItsStrength() async throws {
+        let labelID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+        let id = UUID()
+        let segment = PendingLabelTimelineSegment(id: id, version: "v1", sourceGroupVersion: "g1", startedAt: .now, endedAt: .now, appName: "Xcode", context: .app(title: "Editor"))
+        let reader = FixedLabelReviewReader(
+            labels: [LabelCatalogEntry(id: labelID, displayName: "코딩", archivedAt: nil)],
+            segments: [segment],
+            states: [id: .pending(id: id, version: "v1", proposal: .readyLabel(labelID, strength: .weak))]
+        )
+
+        let snapshot = try await LiveLabelReviewFetcher(reader: reader).fetchLabelReview(day: TimelineDate(year: 2026, month: 9, day: 26))
+
+        XCTAssertEqual(snapshot.segments.map(\.proposal), [.ready(.label(id: labelID), strength: .weak)])
     }
 
     func testChangedSegmentVersionRefetchesTimelineOnce() async throws {

@@ -6,15 +6,32 @@ enum LabelReviewSelection: Equatable, Hashable, Sendable {
     case unclassified
 }
 
+enum LabelReviewProposalStrength: Equatable, Sendable {
+    case strong
+    case weak
+}
+
 enum LabelReviewProposal: Equatable, Sendable {
-    case ready(LabelReviewSelection)
+    /// Only a label proposal can be weak; an unclassified proposal is always `.strong`.
+    case ready(LabelReviewSelection, strength: LabelReviewProposalStrength = .strong)
     case waiting
     case processing
     case failed
 
     var selection: LabelReviewSelection? {
-        guard case .ready(let selection) = self else { return nil }
+        guard case .ready(let selection, _) = self else { return nil }
         return selection
+    }
+
+    var isWeak: Bool {
+        guard case .ready(.label, .weak) = self else { return false }
+        return true
+    }
+
+    /// Strength is not a grouping boundary, so groups compare proposals without it.
+    var ignoringStrength: Self {
+        guard case .ready(let selection, _) = self else { return self }
+        return .ready(selection)
     }
 }
 
@@ -51,7 +68,12 @@ struct LabelReviewGroup: Identifiable, Equatable, Sendable {
     var id: UUID { segments[0].id }
     var first: LabelReviewSegment { segments[0] }
     var last: LabelReviewSegment { segments[segments.count - 1] }
-    var proposal: LabelReviewProposal { first.proposal }
+    /// Drawn as weak only when every segment of the group is a weak proposal.
+    var proposal: LabelReviewProposal {
+        segments.allSatisfy(\.proposal.isWeak) ? first.proposal : first.proposal.ignoringStrength
+    }
+    /// Counts the server's proposals, independent of the choices made in the menu.
+    var weakProposalCount: Int { segments.filter(\.proposal.isWeak).count }
     var durationMinutes: Int { segments.reduce(0) { $0 + $1.durationMinutes } }
 }
 
@@ -79,9 +101,9 @@ struct LabelReviewSnapshot: Equatable, Sendable {
 
     private static func proposal(from dto: LabelReviewProposalDTO) -> LabelReviewProposal {
         switch dto {
-        case .ready(let selection):
+        case .ready(let selection, let strength):
             switch selection {
-            case .label(let id): .ready(.label(id: id))
+            case .label(let id): .ready(.label(id: id), strength: strength)
             case .unclassified: .ready(.unclassified)
             }
         case .waiting: .waiting
@@ -142,7 +164,7 @@ struct LabelReviewState: Equatable, Sendable {
                pinnedByID[previous.id] == nil,
                previous.endedAt == segment.startedAt,
                previous.sourceGroupVersion == segment.sourceGroupVersion,
-               previous.proposal == segment.proposal {
+               previous.proposal.ignoringStrength == segment.proposal.ignoringStrength {
                 groupedSegments[groupedSegments.count - 1].append(segment)
             } else {
                 groupedSegments.append([segment])

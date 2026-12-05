@@ -81,8 +81,13 @@ public struct PendingLabelTimelineSegment: Equatable, Sendable {
     }
 }
 
+public enum RemoteLabelProposalStrength: Equatable, Sendable {
+    case strong
+    case weak
+}
+
 public enum RemoteLabelProposal: Equatable, Sendable {
-    case readyLabel(UUID)
+    case readyLabel(UUID, strength: RemoteLabelProposalStrength)
     case readyUnclassified
     case waiting
     case processing
