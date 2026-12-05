@@ -18,3 +18,12 @@ filter:
     - focusSessionsCreate
     - focusSessionsComplete
     - focusSessionsList
+    - agentQuestionsAsk
+    - agentConversationsList
+    - agentConversationGet
+    - agentConversationDelete
+  schemas:
+    - LapsePatternEvidenceResponse
+    - LapseContextEvidenceResponse
+    - UsageEvidenceResponse
+    - TargetTransitionsEvidenceResponse

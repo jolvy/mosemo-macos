@@ -25,6 +25,7 @@ struct DesktopRootView: View {
                     reviewWriter: timelineClient,
                     focusLabelReader: reviewReader,
                     focusService: timelineClient,
+                    agentService: timelineClient,
                     focusDeviceID: auth.registeredDeviceID,
                     focusActivityChanged: model.focusSessionChanged,
                     signOut: auth.signOut,
@@ -101,7 +102,7 @@ struct MainWorkspaceView: View {
     @State private var selectedPage: WorkspacePage = .timeline
     @StateObject private var timelineModel: TimelineViewModel
     @StateObject private var reviewModel: LabelReviewViewModel
-    @StateObject private var chatModel = ActivityChatViewModel()
+    @StateObject private var chatModel: ActivityChatViewModel
     @StateObject private var focusModel: FocusSessionViewModel
 
     private let accountID: UUID
@@ -119,6 +120,7 @@ struct MainWorkspaceView: View {
         reviewWriter: any LabelConfirmationWriting,
         focusLabelReader: (any LabelReviewReading)? = nil,
         focusService: (any FocusSessionServing)? = nil,
+        agentService: (any ActivityAgentServing)? = nil,
         focusDeviceID: UUID? = nil,
         focusActivityChanged: @escaping @MainActor (UUID?) -> Void = { _ in },
         signOut: (() -> Void)?,
@@ -153,6 +155,10 @@ struct MainWorkspaceView: View {
             deviceID: focusDeviceID,
             timeZone: TimeZone(identifier: account.timeZoneID) ?? .current,
             activitySessionChanged: focusActivityChanged,
+            authenticationFailed: authenticationFailed
+        ))
+        _chatModel = StateObject(wrappedValue: ActivityChatViewModel(
+            service: agentService ?? UnavailableActivityAgent(),
             authenticationFailed: authenticationFailed
         ))
         let timeZone = TimeZone(identifier: account.timeZoneID) ?? .current
@@ -496,5 +502,19 @@ private struct PermissionOnboardingStep: View {
             .controlSize(.large)
             .disabled(!isGranted)
         }
+    }
+}
+
+/// Used where no API client exists (UI previews); every question reports that no answer can be made.
+private struct UnavailableActivityAgent: ActivityAgentServing {
+    func askAgentQuestion(id: UUID, conversationID: UUID?, text: String) async throws -> AgentQuestion {
+        throw MosemoAPIError.agentAnswerUnavailable
+    }
+    func listAgentConversations() async throws -> [AgentConversationSummary] { [] }
+    func agentConversation(id: UUID) async throws -> AgentConversation {
+        throw MosemoAPIError.agentConversationNotFound
+    }
+    func deleteAgentConversation(id: UUID) async throws {
+        throw MosemoAPIError.agentConversationNotFound
     }
 }

@@ -9,6 +9,7 @@ public struct LiveMosemoAPIClient: MosemoAPIClient, LabelConfirmationWriting {
     private let authenticatedClient: any APIProtocol
     private let tokenStore: any AccessTokenStoring
     private let batchClient: @Sendable (Data) -> any APIProtocol
+    private let agentQuestionClient: any APIProtocol
     private let now: @Sendable () -> Date
 
     public init(
@@ -53,7 +54,14 @@ public struct LiveMosemoAPIClient: MosemoAPIClient, LabelConfirmationWriting {
                 Client(serverURL: baseURL, configuration: configuration,
                     transport: ExactActivityBatchTransport(underlying: batchTransport, body: body, now: now),
                     middlewares: [BearerAuthenticationMiddleware(tokenStore: tokenStore, now: now)])
-            }
+            },
+            agentQuestionClient: Client(
+                serverURL: baseURL,
+                configuration: configuration,
+                transport: URLSessionTransport(configuration: .init(
+                    session: URLSession(configuration: Self.agentQuestionSessionConfiguration()))),
+                middlewares: [BearerAuthenticationMiddleware(tokenStore: tokenStore, now: now)]
+            )
         )
     }
 
@@ -63,7 +71,8 @@ public struct LiveMosemoAPIClient: MosemoAPIClient, LabelConfirmationWriting {
         authenticatedClient: any APIProtocol,
         tokenStore: any AccessTokenStoring,
         now: @escaping @Sendable () -> Date,
-        batchClient: (@Sendable (Data) -> any APIProtocol)? = nil
+        batchClient: (@Sendable (Data) -> any APIProtocol)? = nil,
+        agentQuestionClient: (any APIProtocol)? = nil
     ) {
         self.baseURL = baseURL
         self.anonymousClient = anonymousClient
@@ -71,6 +80,7 @@ public struct LiveMosemoAPIClient: MosemoAPIClient, LabelConfirmationWriting {
         self.tokenStore = tokenStore
         self.now = now
         self.batchClient = batchClient ?? { _ in authenticatedClient }
+        self.agentQuestionClient = agentQuestionClient ?? authenticatedClient
     }
 
     public func makeKakaoLoginURL(codeChallenge: String) throws -> URL {
@@ -242,6 +252,18 @@ public struct LiveMosemoAPIClient: MosemoAPIClient, LabelConfirmationWriting {
         // Resource timeout bounds upload, headers and the entire response body, including trickle traffic.
         configuration.timeoutIntervalForRequest = 15
         configuration.timeoutIntervalForResource = 15
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        return configuration
+    }
+
+    /// The server takes up to 45 seconds to answer, so questions do not use the shared 30-second session.
+    static func agentQuestionSessionConfiguration() -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 60
+        configuration.timeoutIntervalForResource = 60
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.urlCache = nil
         configuration.httpCookieStorage = nil
@@ -813,6 +835,113 @@ extension LiveMosemoAPIClient: FocusSessionServing {
     }
 
     private func mappedFocusError(_ error: Error) async -> MosemoAPIError {
+        let mapped = Self.mapCommon(error, statusCode: nil)
+        if mapped == .authenticationRequired { try? await tokenStore.delete() }
+        return mapped
+    }
+}
+
+extension LiveMosemoAPIClient: ActivityAgentServing {
+    public func askAgentQuestion(id: UUID, conversationID: UUID?, text: String) async throws -> AgentQuestion {
+        let conversation: OpenAPIValueContainer = if let conversationID {
+            .init(stringLiteral: conversationID.uuidString.lowercased())
+        } else {
+            nil
+        }
+        do {
+            let output = try await agentQuestionClient.agentQuestionsAsk(body: .json(.init(
+                conversationId: conversation, id: id.uuidString.lowercased(), text: text)))
+            switch output {
+            case .ok(let response): return try Self.agentQuestion(response.body.json)
+            case .unauthorized: throw MosemoAPIError.authenticationRequired
+            case .code402(let response): throw Self.agentError(try? response.body.json.error.status, statusCode: 402)
+            case .notFound(let response): throw Self.agentError(try? response.body.json.error.status, statusCode: 404)
+            case .conflict(let response): throw Self.agentError(try? response.body.json.error.status, statusCode: 409)
+            case .unprocessableContent: throw MosemoAPIError.validationFailed
+            case .serviceUnavailable(let response): throw Self.agentError(try? response.body.json.error.status, statusCode: 503)
+            case .methodNotAllowed: throw Self.error(forHTTPStatus: 405)
+            case .internalServerError: throw Self.error(forHTTPStatus: 500)
+            case .undocumented(let code, _): throw Self.error(forHTTPStatus: code)
+            }
+        } catch { throw await mappedAgentError(error) }
+    }
+
+    public func listAgentConversations() async throws -> [AgentConversationSummary] {
+        do {
+            let output = try await authenticatedClient.agentConversationsList()
+            switch output {
+            case .ok(let response):
+                return try response.body.json.map { summary in
+                    guard let id = UUID(uuidString: summary.id) else { throw MosemoAPIError.unexpectedResponse(statusCode: 200) }
+                    return AgentConversationSummary(id: id, title: summary.title, createdAt: summary.createdAt, lastAskedAt: summary.lastAskedAt)
+                }
+            case .unauthorized: throw MosemoAPIError.authenticationRequired
+            case .notFound(let response): throw Self.agentError(try? response.body.json.error.status, statusCode: 404)
+            case .methodNotAllowed: throw Self.error(forHTTPStatus: 405)
+            case .internalServerError: throw Self.error(forHTTPStatus: 500)
+            case .undocumented(let code, _): throw Self.error(forHTTPStatus: code)
+            }
+        } catch { throw await mappedAgentError(error) }
+    }
+
+    public func agentConversation(id: UUID) async throws -> AgentConversation {
+        do {
+            let output = try await authenticatedClient.agentConversationGet(path: .init(conversationId: id.uuidString.lowercased()))
+            switch output {
+            case .ok(let response):
+                let conversation = try response.body.json
+                guard let conversationID = UUID(uuidString: conversation.id) else {
+                    throw MosemoAPIError.unexpectedResponse(statusCode: 200)
+                }
+                return AgentConversation(id: conversationID, title: conversation.title, createdAt: conversation.createdAt,
+                                         questions: try conversation.questions.map(Self.agentQuestion))
+            case .unauthorized: throw MosemoAPIError.authenticationRequired
+            case .notFound(let response): throw Self.agentError(try? response.body.json.error.status, statusCode: 404)
+            case .unprocessableContent: throw MosemoAPIError.validationFailed
+            case .methodNotAllowed: throw Self.error(forHTTPStatus: 405)
+            case .internalServerError: throw Self.error(forHTTPStatus: 500)
+            case .undocumented(let code, _): throw Self.error(forHTTPStatus: code)
+            }
+        } catch { throw await mappedAgentError(error) }
+    }
+
+    public func deleteAgentConversation(id: UUID) async throws {
+        do {
+            let output = try await authenticatedClient.agentConversationDelete(path: .init(conversationId: id.uuidString.lowercased()))
+            switch output {
+            case .noContent: return
+            case .unauthorized: throw MosemoAPIError.authenticationRequired
+            case .notFound(let response): throw Self.agentError(try? response.body.json.error.status, statusCode: 404)
+            case .conflict(let response): throw Self.agentError(try? response.body.json.error.status, statusCode: 409)
+            case .unprocessableContent: throw MosemoAPIError.validationFailed
+            case .methodNotAllowed: throw Self.error(forHTTPStatus: 405)
+            case .internalServerError: throw Self.error(forHTTPStatus: 500)
+            case .undocumented(let code, _): throw Self.error(forHTTPStatus: code)
+            }
+        } catch { throw await mappedAgentError(error) }
+    }
+
+    private static func agentQuestion(_ response: Components.Schemas.QuestionResponse) throws -> AgentQuestion {
+        guard let id = UUID(uuidString: response.id), let conversationID = UUID(uuidString: response.conversationId) else {
+            throw MosemoAPIError.unexpectedResponse(statusCode: 200)
+        }
+        return AgentQuestion(id: id, conversationID: conversationID, text: response.text,
+                             askedAt: response.askedAt, answerText: response.answer.text)
+    }
+
+    /// The two 409 responses share an HTTP status, so `error.status` decides the case.
+    private static func agentError(_ status: String?, statusCode: Int) -> MosemoAPIError {
+        switch status {
+        case "AGENT_CONVERSATION_NOT_FOUND": .agentConversationNotFound
+        case "AGENT_QUESTION_CONFLICT": .agentQuestionConflict
+        case "AGENT_CONVERSATION_BUSY": .agentConversationBusy
+        case "AGENT_USAGE_DENIED": .agentUsageDenied
+        case "AGENT_ANSWER_UNAVAILABLE": .agentAnswerUnavailable
+        default: error(forHTTPStatus: statusCode)
+        }
+    }
+
+    private func mappedAgentError(_ error: Error) async -> MosemoAPIError {
         let mapped = Self.mapCommon(error, statusCode: nil)
         if mapped == .authenticationRequired { try? await tokenStore.delete() }
         return mapped

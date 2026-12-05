@@ -1569,8 +1569,8 @@ final class MosemoAPITests: XCTestCase {
         let labelID = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
         let version = String(repeating: "a", count: 64)
         let responses: [(String, RemoteLabelProposal)] = [
-            (#"{"status":"ready","selection":{"kind":"label","labelId":"22222222-2222-2222-2222-222222222222"},"suggestedAt":"2026-09-27T00:00:00Z"}"#, .readyLabel(labelID)),
-            (#"{"status":"ready","selection":{"kind":"unclassified"},"suggestedAt":"2026-09-27T00:00:00Z"}"#, .readyUnclassified),
+            (#"{"status":"ready","selection":{"kind":"label","labelId":"22222222-2222-2222-2222-222222222222"},"suggestedAt":"2026-09-27T00:00:00Z","strength":"weak"}"#, .readyLabel(labelID)),
+            (#"{"status":"ready","selection":{"kind":"unclassified"},"suggestedAt":"2026-09-27T00:00:00Z","strength":null}"#, .readyUnclassified),
             (#"{"status":"waiting"}"#, .waiting),
             (#"{"status":"processing"}"#, .processing),
             (#"{"status":"failed"}"#, .failed),
@@ -1861,6 +1861,157 @@ final class MosemoAPITests: XCTestCase {
         XCTAssertTrue(requests.isEmpty)
     }
 
+    // MARK: - Activity agent
+
+    private func agentQuestionJSON(conversationID: String = "33333333-3333-3333-3333-333333333333",
+                                   evidence: String = "[]") -> String {
+        #"{"id":"11111111-1111-1111-1111-111111111111","conversationId":""# + conversationID
+            + #"","text":"요즘 뭐가 집중을 깨?","askedAt":"2026-12-01T00:00:00Z","answer":{"text":"메신저 알림이에요.","insufficientEvidence":false,"evidence":"#
+            + evidence + "}}"
+    }
+
+    private func agentTokenStore() -> MemoryAccessTokenStore {
+        MemoryAccessTokenStore(token: .init(value: "agent-token", expiresAt: now.addingTimeInterval(60)))
+    }
+
+    func testAgentQuestionSendsExplicitNullConversationAndMapsAnswer() async throws {
+        let recorder = JSONBodyRecorder()
+        let json = agentQuestionJSON()
+        let transport = RecordingClientTransport { request, body, _, operationID in
+            let data = try await Data(collecting: body!, upTo: 1 << 20)
+            await recorder.record(request: request, operationID: operationID, body: data)
+            return (HTTPResponse(status: .ok, headerFields: [.contentType: "application/json"]), HTTPBody(Data(json.utf8)))
+        }
+        let client = makeTransportClient(tokenStore: agentTokenStore(), transport: transport)
+        let questionID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+
+        let question = try await client.askAgentQuestion(id: questionID, conversationID: nil, text: "요즘 뭐가 집중을 깨?")
+
+        XCTAssertEqual(question, AgentQuestion(
+            id: questionID, conversationID: UUID(uuidString: "33333333-3333-3333-3333-333333333333")!,
+            text: "요즘 뭐가 집중을 깨?", askedAt: Date(timeIntervalSince1970: 1_796_083_200), answerText: "메신저 알림이에요."))
+        let sentRequests = await recorder.requests()
+        let sent = try XCTUnwrap(sentRequests.first)
+        XCTAssertEqual(sent.operationID, Operations.AgentQuestionsAsk.id)
+        XCTAssertEqual(sent.request.headerFields[.authorization], "Bearer agent-token")
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: sent.body) as? [String: Any])
+        XCTAssertTrue(object.keys.contains("conversationId"))
+        XCTAssertTrue(object["conversationId"] is NSNull)
+        XCTAssertEqual(object["id"] as? String, "11111111-1111-1111-1111-111111111111")
+        XCTAssertEqual(object["text"] as? String, "요즘 뭐가 집중을 깨?")
+
+        let conversationID = UUID(uuidString: "33333333-3333-3333-3333-333333333333")!
+        _ = try await client.askAgentQuestion(id: questionID, conversationID: conversationID, text: "이어서")
+        let allRequests = await recorder.requests()
+        let followUp = try XCTUnwrap(allRequests.last)
+        let followUpObject = try XCTUnwrap(JSONSerialization.jsonObject(with: followUp.body) as? [String: Any])
+        XCTAssertEqual(followUpObject["conversationId"] as? String, "33333333-3333-3333-3333-333333333333")
+    }
+
+    func testAgentAnswerToleratesUnknownEvidenceKind() async throws {
+        let evidence = #"[{"kind":"futureKind","anything":[1,2]},{"kind":"targetTransitions","period":{"from":"2026-11-30","to":"2026-12-01"},"count":3,"shortDwellCount":1}]"#
+        let json = agentQuestionJSON(evidence: evidence)
+        let client = makeTransportClient(tokenStore: agentTokenStore(), transport: RecordingClientTransport { _, _, _, _ in
+            (HTTPResponse(status: .ok, headerFields: [.contentType: "application/json"]), HTTPBody(Data(json.utf8)))
+        })
+
+        let question = try await client.askAgentQuestion(id: UUID(), conversationID: nil, text: "요즘 뭐가 집중을 깨?")
+
+        XCTAssertEqual(question.text, "요즘 뭐가 집중을 깨?")
+        XCTAssertEqual(question.answerText, "메신저 알림이에요.")
+        // The follow-up issue reads evidence through these generated schemas.
+        let schemas: [any Decodable.Type] = [
+            Components.Schemas.LapsePatternEvidenceResponse.self,
+            Components.Schemas.LapseContextEvidenceResponse.self,
+            Components.Schemas.UsageEvidenceResponse.self,
+            Components.Schemas.TargetTransitionsEvidenceResponse.self,
+        ]
+        XCTAssertEqual(schemas.count, 4)
+    }
+
+    func testAgentQuestionUsesSixtySecondSession() {
+        let configuration = LiveMosemoAPIClient.agentQuestionSessionConfiguration()
+        XCTAssertGreaterThanOrEqual(configuration.timeoutIntervalForRequest, 60)
+        XCTAssertGreaterThanOrEqual(configuration.timeoutIntervalForResource, 60)
+        XCTAssertNil(configuration.urlCache)
+    }
+
+    func testAgentErrorsMapByErrorStatus() async throws {
+        func response(_ status: HTTPResponse.Status, _ code: String) -> (HTTPResponse, HTTPBody?) {
+            (HTTPResponse(status: status, headerFields: [.contentType: "application/json"]),
+             HTTPBody(Data(#"{"error":{"code":\#(status.code),"status":"\#(code)","message":"m","details":[]}}"#.utf8)))
+        }
+        let cases: [((HTTPResponse, HTTPBody?), MosemoAPIError)] = [
+            (response(.notFound, "AGENT_CONVERSATION_NOT_FOUND"), .agentConversationNotFound),
+            (response(.conflict, "AGENT_QUESTION_CONFLICT"), .agentQuestionConflict),
+            (response(.conflict, "AGENT_CONVERSATION_BUSY"), .agentConversationBusy),
+            (response(.init(code: 402), "AGENT_USAGE_DENIED"), .agentUsageDenied),
+            (response(.serviceUnavailable, "AGENT_ANSWER_UNAVAILABLE"), .agentAnswerUnavailable),
+            (response(.unprocessableContent, "INVALID_ARGUMENT"), .validationFailed),
+            (response(.unauthorized, "AUTH_INVALID_ACCESS_TOKEN"), .authenticationRequired),
+            (response(.internalServerError, "INTERNAL_SERVER_ERROR"), .serverError(statusCode: 500)),
+        ]
+        for (output, expected) in cases {
+            let client = makeTransportClient(tokenStore: agentTokenStore(), transport: RecordingClientTransport { _, _, _, _ in output })
+            await assertAPIError(expected) {
+                try await client.askAgentQuestion(id: UUID(), conversationID: nil, text: "질문")
+            }
+        }
+        let conversationID = UUID()
+        let notFound = makeTransportClient(tokenStore: agentTokenStore(), transport: RecordingClientTransport { _, _, _, _ in
+            response(.notFound, "AGENT_CONVERSATION_NOT_FOUND")
+        })
+        await assertAPIError(.agentConversationNotFound) { try await notFound.agentConversation(id: conversationID) }
+        await assertAPIError(.agentConversationNotFound) { try await notFound.deleteAgentConversation(id: conversationID) }
+        let busy = makeTransportClient(tokenStore: agentTokenStore(), transport: RecordingClientTransport { _, _, _, _ in
+            response(.conflict, "AGENT_CONVERSATION_BUSY")
+        })
+        await assertAPIError(.agentConversationBusy) { try await busy.deleteAgentConversation(id: conversationID) }
+        let tokenStore = agentTokenStore()
+        let unauthorized = makeTransportClient(tokenStore: tokenStore, transport: RecordingClientTransport { _, _, _, _ in
+            response(.unauthorized, "AUTH_INVALID_ACCESS_TOKEN")
+        })
+        await assertAPIError(.authenticationRequired) { try await unauthorized.listAgentConversations() }
+        let token = await tokenStore.currentToken()
+        XCTAssertNil(token)
+        await assertAPIError(.timedOut) {
+            try await self.makeTransportClient(tokenStore: self.agentTokenStore(), transport: RecordingClientTransport { _, _, _, _ in
+                throw URLError(.timedOut)
+            }).askAgentQuestion(id: UUID(), conversationID: nil, text: "질문")
+        }
+    }
+
+    func testAgentConversationListGetAndDelete() async throws {
+        let recorder = RequestRecorder()
+        let listJSON = #"[{"id":"33333333-3333-3333-3333-333333333333","title":"요즘 뭐가 집중을 깨?","createdAt":"2026-12-01T00:00:00Z","lastAskedAt":"2026-12-02T00:00:00Z"},{"id":"44444444-4444-4444-4444-444444444444","title":"둘째","createdAt":"2026-11-01T00:00:00Z","lastAskedAt":"2026-11-02T00:00:00Z"}]"#
+        let conversationJSON = #"{"id":"33333333-3333-3333-3333-333333333333","title":"요즘 뭐가 집중을 깨?","createdAt":"2026-12-01T00:00:00Z","questions":["# + agentQuestionJSON() + "]}"
+        let transport = RecordingClientTransport { request, body, baseURL, operationID in
+            await recorder.record(request: request, hasBody: body != nil, baseURL: baseURL, operationID: operationID)
+            let json: HTTPFields = [.contentType: "application/json"]
+            switch operationID {
+            case Operations.AgentConversationsList.id: return (HTTPResponse(status: .ok, headerFields: json), HTTPBody(Data(listJSON.utf8)))
+            case Operations.AgentConversationGet.id: return (HTTPResponse(status: .ok, headerFields: json), HTTPBody(Data(conversationJSON.utf8)))
+            default: return (HTTPResponse(status: .noContent), nil)
+            }
+        }
+        let client = makeTransportClient(tokenStore: agentTokenStore(), transport: transport)
+        let id = UUID(uuidString: "33333333-3333-3333-3333-333333333333")!
+
+        let list = try await client.listAgentConversations()
+        let conversation = try await client.agentConversation(id: id)
+        try await client.deleteAgentConversation(id: id)
+
+        XCTAssertEqual(list.map(\.title), ["요즘 뭐가 집중을 깨?", "둘째"])
+        XCTAssertEqual(conversation.questions.map(\.answerText), ["메신저 알림이에요."])
+        let requests = await recorder.requests()
+        XCTAssertEqual(requests.map(\.request.path), [
+            "/api/v1/agent/conversations",
+            "/api/v1/agent/conversations/33333333-3333-3333-3333-333333333333",
+            "/api/v1/agent/conversations/33333333-3333-3333-3333-333333333333",
+        ])
+        XCTAssertEqual(requests.last?.request.method, .delete)
+    }
+
     private func makeClient(
         tokenStore: any AccessTokenStoring = MemoryAccessTokenStore(),
         exchange: @escaping MockGeneratedAPI.Exchange = { _ in
@@ -2065,6 +2216,19 @@ private struct MockGeneratedAPI: APIProtocol {
     func accountsDeleteMe(
         _ input: Operations.AccountsDeleteMe.Input
     ) async throws -> Operations.AccountsDeleteMe.Output {
+        .undocumented(statusCode: 500, .init())
+    }
+
+    func agentQuestionsAsk(_ input: Operations.AgentQuestionsAsk.Input) async throws -> Operations.AgentQuestionsAsk.Output {
+        .undocumented(statusCode: 500, .init())
+    }
+    func agentConversationsList(_ input: Operations.AgentConversationsList.Input) async throws -> Operations.AgentConversationsList.Output {
+        .undocumented(statusCode: 500, .init())
+    }
+    func agentConversationGet(_ input: Operations.AgentConversationGet.Input) async throws -> Operations.AgentConversationGet.Output {
+        .undocumented(statusCode: 500, .init())
+    }
+    func agentConversationDelete(_ input: Operations.AgentConversationDelete.Input) async throws -> Operations.AgentConversationDelete.Output {
         .undocumented(statusCode: 500, .init())
     }
 }

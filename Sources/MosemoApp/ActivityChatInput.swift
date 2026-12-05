@@ -43,6 +43,7 @@ struct ActivityChatInput: NSViewRepresentable {
         }
         context.coordinator.parent = self
         editor.onSend = onSend
+        editor.isEditable = context.environment.isEnabled
         if editor.string != text, !editor.hasMarkedText() {
             editor.string = text
             editor.updateScrolling()
