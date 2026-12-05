@@ -926,7 +926,8 @@ extension LiveMosemoAPIClient: ActivityAgentServing {
             throw MosemoAPIError.unexpectedResponse(statusCode: 200)
         }
         return AgentQuestion(id: id, conversationID: conversationID, text: response.text,
-                             askedAt: response.askedAt, answerText: response.answer.text)
+                             askedAt: response.askedAt, answerText: response.answer.text,
+                             evidence: AgentEvidenceMapper.evidence(response.answer.evidence))
     }
 
     /// The two 409 responses share an HTTP status, so `error.status` decides the case.

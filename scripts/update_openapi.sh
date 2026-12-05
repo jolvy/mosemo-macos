@@ -158,6 +158,11 @@ jq '
         . as $property
         | ($property.anyOf | map(select(.type != "null")) | first) as $value
         | ($property | del(.anyOf)) + $value;
+    # Reads nullable required properties as optional values; a missing anyOf fails the generation.
+    def nullable_as_optional($schema; $names):
+        .components.schemas[$schema] |= (
+            reduce $names[] as $name (.; .properties[$name] |= without_null_branch)
+            | .required |= map(select(. as $required | $names | index($required) | not)));
     # The server bounds sequence below 2^63 as a float literal the generator cannot read as an integer.
     (.components.schemas.BatchActivityObservation.properties.sequence,
      .components.schemas.BatchCollectionStateChanged.properties.sequence) |= del(.exclusiveMaximum) |
@@ -167,6 +172,13 @@ jq '
     # An unknown evidence kind must not fail the whole answer, so items are read loosely. The evidence
     # schemas stay generated through filter.schemas for clients that read them.
     .components.schemas.AnswerResponse.properties.evidence.items |= {description: "답변 근거 항목입니다."} |
+    nullable_as_optional("EvidenceSegmentResponse"; ["target", "host", "windowTitle", "tabTitle", "labelId"]) |
+    nullable_as_optional("EvidenceDistractionResponse"; ["target"]) |
+    nullable_as_optional("EvidenceTargetCountResponse"; ["target"]) |
+    nullable_as_optional("EvidenceElapsedBinResponse"; ["toMinutes"]) |
+    nullable_as_optional("EvidenceLapseItemResponse"; ["previousFocus"]) |
+    nullable_as_optional("LapsePatternEvidenceResponse"; ["labelId"]) |
+    nullable_as_optional("LapseContextEvidenceResponse"; ["labelId", "entryTarget"]) |
     (.components.schemas.FocusSessionResponse.properties.endedAt,
      .components.schemas.FocusSessionResponse.properties.workSeconds,
      .components.schemas.FocusSessionResponse.properties.labelId,

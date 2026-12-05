@@ -172,20 +172,23 @@ public protocol FocusSessionServing: Sendable {
     func listFocusSessions(date: TimelineDate) async throws -> [FocusSessionRecord]
 }
 
-/// A question the agent answered. Answer evidence is not exposed yet.
+/// A question the agent answered, with the answer evidence of the kinds this client knows, in server order.
 public struct AgentQuestion: Equatable, Sendable, Identifiable {
     public let id: UUID
     public let conversationID: UUID
     public let text: String
     public let askedAt: Date
     public let answerText: String
+    public let evidence: [AgentEvidence]
 
-    public init(id: UUID, conversationID: UUID, text: String, askedAt: Date, answerText: String) {
+    public init(id: UUID, conversationID: UUID, text: String, askedAt: Date, answerText: String,
+                evidence: [AgentEvidence] = []) {
         self.id = id
         self.conversationID = conversationID
         self.text = text
         self.askedAt = askedAt
         self.answerText = answerText
+        self.evidence = evidence
     }
 }
 

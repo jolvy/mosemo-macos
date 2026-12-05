@@ -180,6 +180,7 @@ struct ActivityChatView: View {
                 if NSPasteboard.general.setString(question.answer, forType: .string) { copiedQuestionID = question.id }
             }
             .buttonStyle(.borderless).font(.caption).foregroundStyle(.secondary)
+            AnswerEvidenceList(evidence: question.evidence)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

@@ -1929,6 +1929,95 @@ final class MosemoAPITests: XCTestCase {
         XCTAssertEqual(schemas.count, 4)
     }
 
+    private static let lapsePatternJSON = #"{"kind":"lapsePattern","period":{"from":"2026-11-24","to":"2026-11-30"},"labelId":"55555555-5555-5555-5555-555555555555","sessionCount":4,"composition":{"analysisUs":7200000000,"focusUs":5400000000,"lapseUs":900000000,"unclassifiedUs":300000000,"pendingUs":600000000,"opaqueUs":0,"unobservedUs":120000000,"lapseCount":3},"entryTargets":[{"target":{"kind":"site","key":"youtube.com","displayName":"YouTube"},"count":2},{"target":null,"count":1}],"distractions":[{"target":{"kind":"app","key":"com.tinyspeck.slackmacgap","displayName":"Slack"},"entries":3,"lapseUs":480000000},{"target":null,"entries":1,"lapseUs":60000000}],"previousFocusTargets":[{"target":{"kind":"app","key":"com.apple.dt.Xcode","displayName":"Xcode"},"count":2},{"target":null,"count":1}],"elapsed":{"binMinutes":30,"bins":[{"fromMinutes":0,"toMinutes":30,"count":1},{"fromMinutes":30,"toMinutes":60,"count":0},{"fromMinutes":60,"toMinutes":null,"count":2}]},"returns":{"returnedCount":2,"returnedLapseUs":600000000,"unreturnedCount":1,"unreturnedLapseUs":300000000},"insufficientEvidence":true}"#
+    private static let lapseContextJSON = #"{"kind":"lapseContext","period":{"from":"2026-11-30","to":"2026-11-30"},"labelId":null,"entryTarget":null,"items":[{"focusSessionId":"66666666-6666-6666-6666-666666666666","startedAt":"2026-11-30T01:02:03.5Z","previousFocus":{"target":{"kind":"app","key":"com.apple.dt.Xcode","displayName":"Xcode"},"host":null,"windowTitle":"Package.swift","tabTitle":null,"labelId":"55555555-5555-5555-5555-555555555555"},"entry":{"target":{"kind":"site","key":"youtube.com","displayName":"YouTube"},"host":"www.youtube.com","windowTitle":"YouTube","tabTitle":"영상","labelId":null}},{"focusSessionId":"77777777-7777-7777-7777-777777777777","startedAt":"2026-11-30T02:00:00Z","previousFocus":null,"entry":{"target":null,"host":null,"windowTitle":null,"tabTitle":null,"labelId":null}}]}"#
+    private static let usageJSON = #"{"kind":"usage","period":{"from":"2026-11-30","to":"2026-12-01"},"apps":[{"bundleId":"com.google.Chrome","displayName":"Chrome","durationUs":3600000000}],"targets":[{"target":{"kind":"site","key":"github.com","displayName":"GitHub"},"durationUs":1800000000}],"unknownAppUs":60000000,"opaqueUs":0,"observedUs":7200000000,"browserWithoutUrlUs":120000000}"#
+    private static let transitionsJSON = #"{"kind":"targetTransitions","period":{"from":"2026-11-30","to":"2026-12-01"},"count":3,"shortDwellCount":1}"#
+
+    private func agentEvidence(_ items: [String]) async throws -> [AgentEvidence] {
+        let json = agentQuestionJSON(evidence: "[" + items.joined(separator: ",") + "]")
+        let client = makeTransportClient(tokenStore: agentTokenStore(), transport: RecordingClientTransport { _, _, _, _ in
+            (HTTPResponse(status: .ok, headerFields: [.contentType: "application/json"]), HTTPBody(Data(json.utf8)))
+        })
+        return try await client.askAgentQuestion(id: UUID(), conversationID: nil, text: "질문").evidence
+    }
+
+    // Issue #64 AC-1
+    func testAgentAnswerMapsFourEvidenceKindsInServerOrder() async throws {
+        let evidence = try await agentEvidence([Self.usageJSON, Self.lapsePatternJSON, Self.transitionsJSON, Self.lapseContextJSON])
+
+        let youtube = EvidenceTarget(kind: .site, key: "youtube.com", displayName: "YouTube")
+        let xcode = EvidenceTarget(kind: .app, key: "com.apple.dt.Xcode", displayName: "Xcode")
+        let label = UUID(uuidString: "55555555-5555-5555-5555-555555555555")!
+        XCTAssertEqual(evidence, [
+            .usage(.init(period: .init(from: "2026-11-30", to: "2026-12-01"),
+                         apps: [.init(bundleID: "com.google.Chrome", displayName: "Chrome", durationUs: 3_600_000_000)],
+                         targets: [.init(target: .init(kind: .site, key: "github.com", displayName: "GitHub"),
+                                         durationUs: 1_800_000_000)],
+                         unknownAppUs: 60_000_000, opaqueUs: 0, observedUs: 7_200_000_000, browserWithoutURLUs: 120_000_000)),
+            .lapsePattern(.init(
+                period: .init(from: "2026-11-24", to: "2026-11-30"), labelID: label, sessionCount: 4,
+                composition: .init(analysisUs: 7_200_000_000, focusUs: 5_400_000_000, lapseUs: 900_000_000,
+                                   unclassifiedUs: 300_000_000, pendingUs: 600_000_000, opaqueUs: 0,
+                                   unobservedUs: 120_000_000, lapseCount: 3),
+                entryTargets: [.init(target: youtube, count: 2), .init(target: nil, count: 1)],
+                distractions: [.init(target: .init(kind: .app, key: "com.tinyspeck.slackmacgap", displayName: "Slack"),
+                                     entries: 3, lapseUs: 480_000_000),
+                               .init(target: nil, entries: 1, lapseUs: 60_000_000)],
+                previousFocusTargets: [.init(target: xcode, count: 2), .init(target: nil, count: 1)],
+                elapsedBinMinutes: 30,
+                elapsedBins: [.init(fromMinutes: 0, toMinutes: 30, count: 1), .init(fromMinutes: 30, toMinutes: 60, count: 0),
+                              .init(fromMinutes: 60, toMinutes: nil, count: 2)],
+                returns: .init(returnedCount: 2, returnedLapseUs: 600_000_000, unreturnedCount: 1, unreturnedLapseUs: 300_000_000),
+                insufficientEvidence: true)),
+            .targetTransitions(.init(period: .init(from: "2026-11-30", to: "2026-12-01"), count: 3, shortDwellCount: 1)),
+            .lapseContext(.init(
+                period: .init(from: "2026-11-30", to: "2026-11-30"), labelID: nil, entryTarget: nil,
+                items: [
+                    .init(focusSessionID: UUID(uuidString: "66666666-6666-6666-6666-666666666666")!,
+                          startedAt: Date(timeIntervalSince1970: 1_796_000_523.5),
+                          previousFocus: .init(target: xcode, host: nil, windowTitle: "Package.swift", tabTitle: nil, labelID: label),
+                          entry: .init(target: youtube, host: "www.youtube.com", windowTitle: "YouTube", tabTitle: "영상", labelID: nil)),
+                    .init(focusSessionID: UUID(uuidString: "77777777-7777-7777-7777-777777777777")!,
+                          startedAt: Date(timeIntervalSince1970: 1_796_004_000),
+                          previousFocus: nil,
+                          entry: .init(target: nil, host: nil, windowTitle: nil, tabTitle: nil, labelID: nil)),
+                ])),
+        ])
+    }
+
+    // Issue #64 AC-2
+    func testAgentAnswerSkipsUnknownAndMalformedEvidenceKeepingOrder() async throws {
+        let unknown = #"{"kind":"futureKind","anything":[1,2]}"#
+        let malformed = #"{"kind":"targetTransitions","period":{"from":"2026-11-30","to":"2026-12-01"},"count":"many"}"#
+        let evidence = try await agentEvidence([unknown, Self.transitionsJSON, malformed, unknown, Self.usageJSON])
+        XCTAssertEqual(evidence.count, 2)
+        guard case .targetTransitions = evidence[0], case .usage = evidence[1] else {
+            return XCTFail("Unexpected evidence order: \(evidence)")
+        }
+    }
+
+    // Issue #64 AC-3
+    func testAgentAnswerMapsNullEvidenceValues() async throws {
+        let nullPattern = Self.lapsePatternJSON.replacingOccurrences(
+            of: #""labelId":"55555555-5555-5555-5555-555555555555","sessionCount""#, with: #""labelId":null,"sessionCount""#)
+        let evidence = try await agentEvidence([nullPattern, Self.lapseContextJSON])
+        guard evidence.count == 2, case .lapsePattern(let pattern) = evidence[0], case .lapseContext(let context) = evidence[1] else {
+            return XCTFail("Null values were not mapped: \(evidence)")
+        }
+        XCTAssertNil(pattern.labelID)
+        XCTAssertNil(pattern.entryTargets[1].target)
+        XCTAssertNil(pattern.distractions[1].target)
+        XCTAssertNil(pattern.previousFocusTargets[1].target)
+        XCTAssertNil(pattern.elapsedBins[2].toMinutes)
+        XCTAssertNil(context.labelID)
+        XCTAssertNil(context.entryTarget)
+        XCTAssertNil(context.items[1].previousFocus)
+        XCTAssertEqual(context.items[1].entry, .init(target: nil, host: nil, windowTitle: nil, tabTitle: nil, labelID: nil))
+        XCTAssertNil(context.items[0].previousFocus?.host)
+        XCTAssertNil(context.items[0].previousFocus?.tabTitle)
+    }
+
     func testAgentQuestionUsesSixtySecondSession() {
         let configuration = LiveMosemoAPIClient.agentQuestionSessionConfiguration()
         XCTAssertGreaterThanOrEqual(configuration.timeoutIntervalForRequest, 60)
@@ -2003,6 +2092,7 @@ final class MosemoAPITests: XCTestCase {
 
         XCTAssertEqual(list.map(\.title), ["요즘 뭐가 집중을 깨?", "둘째"])
         XCTAssertEqual(conversation.questions.map(\.answerText), ["메신저 알림이에요."])
+        XCTAssertEqual(conversation.questions.map(\.evidence), [[]])
         let requests = await recorder.requests()
         XCTAssertEqual(requests.map(\.request.path), [
             "/api/v1/agent/conversations",

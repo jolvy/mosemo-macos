@@ -549,6 +549,166 @@ final class ActivityChatViewTests: XCTestCase {
         }
     }
 
+    // MARK: - Answer evidence (Issue #64)
+
+    private func target(_ name: String) -> EvidenceTarget {
+        EvidenceTarget(kind: .app, key: "app.\(name)", displayName: name)
+    }
+
+    private func lapsePattern(lapseCount: Int = 3, insufficient: Bool = false,
+                              previousFocus: [EvidenceTargetCount] = []) -> LapsePatternEvidence {
+        LapsePatternEvidence(
+            period: .init(from: "2026-11-24", to: "2026-11-30"), labelID: nil, sessionCount: 2,
+            composition: .init(analysisUs: 0, focusUs: 0, lapseUs: 5_400_000_000, unclassifiedUs: 0,
+                               pendingUs: 59_999_999, opaqueUs: 0, unobservedUs: 0, lapseCount: lapseCount),
+            entryTargets: [], distractions: [], previousFocusTargets: previousFocus, elapsedBinMinutes: 30,
+            elapsedBins: [.init(fromMinutes: 0, toMinutes: 30, count: 0), .init(fromMinutes: 60, toMinutes: nil, count: 2)],
+            returns: .init(returnedCount: 2, returnedLapseUs: 600_000_000, unreturnedCount: 1, unreturnedLapseUs: 0),
+            insufficientEvidence: insufficient)
+    }
+
+    // AC-4
+    func testEvidenceDurationFloorsToMinutes() {
+        let cases: [(Int, String)] = [
+            (0, "0분"), (59_999_999, "1분 미만"), (119_999_999, "1분"), (60_000_000, "1분"),
+            (3_540_000_000, "59분"), (3_600_000_000, "1시간 0분"), (5_400_000_000, "1시간 30분"),
+        ]
+        for (microseconds, expected) in cases {
+            XCTAssertEqual(EvidenceFormat.duration(microseconds), expected, "\(microseconds)")
+        }
+    }
+
+    // AC-5
+    func testEvidenceRankingKeepsFiveRowsAndSumsTheRest() {
+        let seven = (1...7).map { EvidenceTargetCount(target: target("앱\($0)"), count: $0) }
+        let rows = EvidenceRanking.targetCounts(seven)
+        XCTAssertEqual(rows.map(\.name), ["앱1", "앱2", "앱3", "앱4", "앱5", "그 밖 2개"])
+        XCTAssertEqual(rows.map(\.value), [1, 2, 3, 4, 5, 13])
+        XCTAssertEqual(rows.map(\.isRemainder), [false, false, false, false, false, true])
+        XCTAssertEqual(Set(rows.map(\.id)).count, 6)
+
+        XCTAssertEqual(EvidenceRanking.targetCounts(Array(seven.prefix(5))).map(\.name), ["앱1", "앱2", "앱3", "앱4", "앱5"])
+        XCTAssertEqual(EvidenceRanking.targetCounts(Array(seven.prefix(2))).map(\.value), [1, 2])
+
+        let distractions = (1...7).map {
+            LapsePatternEvidence.Distraction(target: $0 == 7 ? nil : target("앱\($0)"), entries: $0, lapseUs: $0 * 60_000_000)
+        }
+        let distractionRows = EvidenceRanking.distractions(distractions)
+        XCTAssertEqual(distractionRows.count, 6)
+        XCTAssertEqual(distractionRows[5].name, "그 밖 2개")
+        XCTAssertEqual(distractionRows[5].value, 13)
+        XCTAssertEqual(distractionRows[5].secondValue, 13 * 60_000_000)
+        XCTAssertEqual(distractionRows[0].secondValue, 60_000_000)
+
+        let card = LapsePatternCard(lapsePattern(previousFocus: [
+            .init(target: target("Xcode"), count: 2), .init(target: nil, count: 1),
+        ]))
+        XCTAssertEqual(card.previousFocusTargets.map(\.name), ["Xcode", "직전 집중 없음·앱 미확인"])
+        XCTAssertEqual(EvidenceRanking.targetCounts([.init(target: nil, count: 1)]).map(\.name), ["앱 미확인"])
+    }
+
+    // AC-6
+    func testElapsedBinNames() {
+        XCTAssertEqual(EvidenceFormat.elapsedBin(fromMinutes: 0, toMinutes: 10), "0–10분")
+        XCTAssertEqual(EvidenceFormat.elapsedBin(fromMinutes: 60, toMinutes: nil), "60분 이후")
+        let card = LapsePatternCard(lapsePattern())
+        XCTAssertEqual(card.elapsedBins, [.init(label: "0–30분", count: 0), .init(label: "60분 이후", count: 2)])
+    }
+
+    // AC-7
+    func testEvidenceCardDisplayModels() {
+        let insufficient = LapsePatternCard(lapsePattern(insufficient: true))
+        XCTAssertTrue(insufficient.insufficientEvidence)
+        XCTAssertNil(insufficient.emptyMessage)
+        XCTAssertEqual(insufficient.summary.map(\.value), ["2개", "3건", "1시간 30분", "1분 미만"])
+        XCTAssertEqual(insufficient.returns, "복귀 2건 · 10분, 복귀하지 않음 1건 · 0분")
+        XCTAssertFalse(LapsePatternCard(lapsePattern()).insufficientEvidence)
+        XCTAssertEqual(LapsePatternCard(lapsePattern(lapseCount: 0)).emptyMessage, "이 기간에 집중 이탈이 없습니다.")
+
+        let period = EvidencePeriod(from: "2026-11-30", to: "2026-12-01")
+        let usage = UsageCard(UsageEvidence(period: period, apps: [], targets: [], unknownAppUs: 0, opaqueUs: 120_000_000,
+                                            observedUs: 3_600_000_000, browserWithoutURLUs: 0))
+        XCTAssertEqual(usage.observed, "1시간 0분")
+        XCTAssertEqual(usage.extraLines, [.init(label: "내용을 가린 활동", value: "2분")])
+        let allExtras = UsageCard(UsageEvidence(period: period, apps: [], targets: [], unknownAppUs: 1, opaqueUs: 0,
+                                                observedUs: 0, browserWithoutURLUs: 60_000_000))
+        XCTAssertEqual(allExtras.extraLines.map(\.label), ["앱 미확인", "사이트를 알 수 없는 브라우저 시간"])
+
+        let segment = LapseContextEvidence.Segment(target: target("Safari"), host: "example.com", windowTitle: "창",
+                                                   tabTitle: "탭", labelID: nil)
+        let items = (0..<12).map {
+            LapseContextEvidence.Item(focusSessionID: UUID(), startedAt: Date(timeIntervalSince1970: 1_796_000_523 + Double($0) * 60),
+                                      previousFocus: $0 == 0 ? nil : segment,
+                                      entry: .init(target: nil, host: nil, windowTitle: "창만", tabTitle: nil, labelID: nil))
+        }
+        let context = LapseContextCard(.init(period: period, labelID: nil, entryTarget: nil, items: items),
+                                       timeZone: TimeZone(identifier: "Asia/Seoul")!)
+        XCTAssertTrue(context.hasMore)
+        XCTAssertEqual(context.visibleRows(expanded: false).count, 10)
+        XCTAssertEqual(context.visibleRows(expanded: true).count, 12)
+        XCTAssertEqual(context.rows[0].startedAt, "11월 30일 10:02")
+        XCTAssertEqual(context.rows[0].previousFocus, .init(title: "직전 집중 없음", detail: nil))
+        XCTAssertEqual(context.rows[1].previousFocus, .init(title: "Safari", detail: "example.com · 탭"))
+        XCTAssertEqual(context.rows[0].entry, .init(title: "앱 미확인", detail: "창만"))
+        XCTAssertNil(context.emptyMessage)
+        let empty = LapseContextCard(.init(period: period, labelID: nil, entryTarget: nil, items: []))
+        XCTAssertEqual(empty.emptyMessage, "해당하는 이탈이 없습니다.")
+        XCTAssertFalse(empty.hasMore)
+
+        let cards = EvidenceCard.cards(from: [
+            .targetTransitions(.init(period: period, count: 9, shortDwellCount: 4)), .lapsePattern(lapsePattern()),
+        ])
+        XCTAssertEqual(cards.map(\.title), ["전환", "이탈 패턴"])
+        XCTAssertEqual(cards[0].period, "2026-11-30 ~ 2026-12-01")
+        XCTAssertEqual(cards[0].content, .transitions([.init(label: "전환", value: "9회"),
+                                                       .init(label: "5초 미만 머문 뒤 전환", value: "4회")]))
+        XCTAssertTrue(EvidenceCard.cards(from: []).isEmpty)
+    }
+
+    // AC-8
+    func testEvidenceIsAttachedToAnsweredAndReloadedQuestions() async {
+        let server = FakeAgentServer()
+        let evidence: [AgentEvidence] = [
+            .targetTransitions(.init(period: .init(from: "2026-11-30", to: "2026-11-30"), count: 3, shortDwellCount: 1)),
+            .lapsePattern(lapsePattern(insufficient: true)),
+        ]
+        await server.answerEvidence(evidence)
+        let id = UUID()
+        await server.seed(id: id, questions: ["예전 질문", "둘째 질문"])
+        let model = makeModel(server)
+        await model.loadConversations()
+        model.selectConversation(id)
+        await waitUntil { model.conversation.questions.count == 2 }
+        XCTAssertEqual(model.conversation.questions.map(\.evidence), [evidence, evidence])
+
+        model.send("새 질문")
+        await waitUntil { model.conversation.questions.count == 3 }
+        XCTAssertEqual(model.conversation.questions.last?.evidence, evidence)
+    }
+
+    func testEvidenceCardsRenderUnderAnswer() {
+        _ = NSApplication.shared
+        let period = EvidencePeriod(from: "2026-11-30", to: "2026-11-30")
+        let segment = LapseContextEvidence.Segment(target: nil, host: nil, windowTitle: nil, tabTitle: nil, labelID: nil)
+        let evidence: [AgentEvidence] = [
+            .lapsePattern(lapsePattern(insufficient: true)),
+            .lapsePattern(lapsePattern(lapseCount: 0)),
+            .lapseContext(.init(period: period, labelID: nil, entryTarget: nil, items: (0..<12).map { _ in
+                .init(focusSessionID: UUID(), startedAt: Date(), previousFocus: nil, entry: segment)
+            })),
+            .usage(.init(period: period, apps: [.init(bundleID: "a", displayName: "A", durationUs: 1)],
+                         targets: [.init(target: target("A"), durationUs: 1)], unknownAppUs: 1, opaqueUs: 0,
+                         observedUs: 2, browserWithoutURLUs: 0)),
+            .targetTransitions(.init(period: period, count: 1, shortDwellCount: 0)),
+        ]
+        let host = NSHostingView(rootView: AnswerEvidenceList(evidence: evidence).frame(width: 700))
+        host.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(host.fittingSize.height, 300)
+        let none = NSHostingView(rootView: AnswerEvidenceList(evidence: []).frame(width: 700))
+        none.layoutSubtreeIfNeeded()
+        XCTAssertEqual(none.fittingSize.height, 0, accuracy: 1)
+    }
+
     private func inputHeight(_ text: String, width: CGFloat = 300) -> CGFloat {
         _ = NSApplication.shared
         let host = NSHostingView(rootView: ActivityChatInput(text: .constant(text), conversationID: UUID(), onSend: {}).frame(width: width))
@@ -593,6 +753,7 @@ private actor FakeAgentServer: ActivityAgentServing {
     private var listHold: CheckedContinuation<Void, Never>?
     private var holdsNextList = false
     private var dropsNextAnswer = false
+    private var evidence: [AgentEvidence] = []
 
     func script(_ results: [Result<Void, Error>]) { scripted = results }
     func always(_ error: Error) { alwaysFailing = error }
@@ -610,6 +771,8 @@ private actor FakeAgentServer: ActivityAgentServing {
     var isHoldingList: Bool { listHold != nil }
     /// Stores the next answer but reports a timeout, like a response lost on the way back.
     func dropNextAnswer() { dropsNextAnswer = true }
+    /// Evidence for questions seeded or answered after this call.
+    func answerEvidence(_ evidence: [AgentEvidence]) { self.evidence = evidence }
     func addServerQuestion(_ text: String, to id: UUID) {
         guard let index = conversations.firstIndex(where: { $0.id == id }) else { return }
         conversations[index].questions.insert(
@@ -618,7 +781,7 @@ private actor FakeAgentServer: ActivityAgentServing {
 
     func seed(id: UUID, questions: [String]) {
         conversations.append((id, questions.map {
-            AgentQuestion(id: UUID(), conversationID: id, text: $0, askedAt: Date(), answerText: "답변: \($0)")
+            AgentQuestion(id: UUID(), conversationID: id, text: $0, askedAt: Date(), answerText: "답변: \($0)", evidence: evidence)
         }))
     }
 
@@ -634,7 +797,8 @@ private actor FakeAgentServer: ActivityAgentServing {
         guard conversationID == nil || conversations.contains(where: { $0.id == target }) else {
             throw MosemoAPIError.agentConversationNotFound
         }
-        let question = AgentQuestion(id: id, conversationID: target, text: text, askedAt: Date(), answerText: "답변: \(text)")
+        let question = AgentQuestion(id: id, conversationID: target, text: text, askedAt: Date(), answerText: "답변: \(text)",
+                                     evidence: evidence)
         if let index = conversations.firstIndex(where: { $0.id == target }) {
             conversations[index].questions.append(question)
             conversations.insert(conversations.remove(at: index), at: 0)

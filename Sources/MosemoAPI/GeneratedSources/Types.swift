@@ -2448,21 +2448,29 @@ internal enum Components {
             ///
             /// - Remark: Generated from `#/components/schemas/EvidenceDistractionResponse/lapseUs`.
             internal var lapseUs: Swift.Int
+            /// 사용 대상입니다. `앱 미확인` 활동이면 null입니다.
+            ///
+            /// - Remark: Generated from `#/components/schemas/EvidenceDistractionResponse/target`.
+            internal var target: Components.Schemas.EvidenceTargetResponse?
             /// Creates a new `EvidenceDistractionResponse`.
             ///
             /// - Parameters:
             ///   - entries: 이탈 중 이 대상에 들어간 횟수입니다.
             ///   - lapseUs: 이 대상에서 보낸 이탈 시간(마이크로초)입니다.
+            ///   - target: 사용 대상입니다. `앱 미확인` 활동이면 null입니다.
             internal init(
                 entries: Swift.Int,
-                lapseUs: Swift.Int
+                lapseUs: Swift.Int,
+                target: Components.Schemas.EvidenceTargetResponse? = nil
             ) {
                 self.entries = entries
                 self.lapseUs = lapseUs
+                self.target = target
             }
             internal enum CodingKeys: String, CodingKey {
                 case entries
                 case lapseUs
+                case target
             }
         }
         /// 경과 구간 `[fromMinutes, toMinutes)` 하나의 집중 이탈 건수입니다.
@@ -2477,21 +2485,29 @@ internal enum Components {
             ///
             /// - Remark: Generated from `#/components/schemas/EvidenceElapsedBinResponse/fromMinutes`.
             internal var fromMinutes: Swift.Int
+            /// 구간 끝(분)입니다. 60분 이후 구간이면 null입니다.
+            ///
+            /// - Remark: Generated from `#/components/schemas/EvidenceElapsedBinResponse/toMinutes`.
+            internal var toMinutes: Swift.Int?
             /// Creates a new `EvidenceElapsedBinResponse`.
             ///
             /// - Parameters:
             ///   - count: 집중 이탈 건수입니다.
             ///   - fromMinutes: 구간 시작(분)입니다.
+            ///   - toMinutes: 구간 끝(분)입니다. 60분 이후 구간이면 null입니다.
             internal init(
                 count: Swift.Int,
-                fromMinutes: Swift.Int
+                fromMinutes: Swift.Int,
+                toMinutes: Swift.Int? = nil
             ) {
                 self.count = count
                 self.fromMinutes = fromMinutes
+                self.toMinutes = toMinutes
             }
             internal enum CodingKeys: String, CodingKey {
                 case count
                 case fromMinutes
+                case toMinutes
             }
         }
         /// 이탈까지 경과한 세션 분석 시간의 구간별 건수입니다.
@@ -2535,6 +2551,10 @@ internal enum Components {
             ///
             /// - Remark: Generated from `#/components/schemas/EvidenceLapseItemResponse/focusSessionId`.
             internal var focusSessionId: Swift.String
+            /// 직전 집중 구간입니다. 없으면 null입니다.
+            ///
+            /// - Remark: Generated from `#/components/schemas/EvidenceLapseItemResponse/previousFocus`.
+            internal var previousFocus: Components.Schemas.EvidenceSegmentResponse?
             /// 이탈 시작 시각입니다.
             ///
             /// - Remark: Generated from `#/components/schemas/EvidenceLapseItemResponse/startedAt`.
@@ -2544,19 +2564,23 @@ internal enum Components {
             /// - Parameters:
             ///   - entry: 첫 이탈 구간입니다.
             ///   - focusSessionId: 집중 세션 식별자입니다.
+            ///   - previousFocus: 직전 집중 구간입니다. 없으면 null입니다.
             ///   - startedAt: 이탈 시작 시각입니다.
             internal init(
                 entry: Components.Schemas.EvidenceSegmentResponse,
                 focusSessionId: Swift.String,
+                previousFocus: Components.Schemas.EvidenceSegmentResponse? = nil,
                 startedAt: Foundation.Date
             ) {
                 self.entry = entry
                 self.focusSessionId = focusSessionId
+                self.previousFocus = previousFocus
                 self.startedAt = startedAt
             }
             internal enum CodingKeys: String, CodingKey {
                 case entry
                 case focusSessionId
+                case previousFocus
                 case startedAt
             }
         }
@@ -2638,8 +2662,54 @@ internal enum Components {
         ///
         /// - Remark: Generated from `#/components/schemas/EvidenceSegmentResponse`.
         internal struct EvidenceSegmentResponse: Codable, Hashable, Sendable {
+            /// 호스트입니다. 수집하지 못했거나 개인정보로 지웠으면 null입니다.
+            ///
+            /// - Remark: Generated from `#/components/schemas/EvidenceSegmentResponse/host`.
+            internal var host: Swift.String?
+            /// 그 구간의 확정 라벨입니다.
+            ///
+            /// - Remark: Generated from `#/components/schemas/EvidenceSegmentResponse/labelId`.
+            internal var labelId: Swift.String?
+            /// 탭 제목입니다. 수집하지 못했거나 개인정보로 지웠으면 null입니다.
+            ///
+            /// - Remark: Generated from `#/components/schemas/EvidenceSegmentResponse/tabTitle`.
+            internal var tabTitle: Swift.String?
+            /// 사용 대상입니다. `앱 미확인`이면 null입니다.
+            ///
+            /// - Remark: Generated from `#/components/schemas/EvidenceSegmentResponse/target`.
+            internal var target: Components.Schemas.EvidenceTargetResponse?
+            /// 창 제목입니다. 수집하지 못했거나 개인정보로 지웠으면 null입니다.
+            ///
+            /// - Remark: Generated from `#/components/schemas/EvidenceSegmentResponse/windowTitle`.
+            internal var windowTitle: Swift.String?
             /// Creates a new `EvidenceSegmentResponse`.
-            internal init() {}
+            ///
+            /// - Parameters:
+            ///   - host: 호스트입니다. 수집하지 못했거나 개인정보로 지웠으면 null입니다.
+            ///   - labelId: 그 구간의 확정 라벨입니다.
+            ///   - tabTitle: 탭 제목입니다. 수집하지 못했거나 개인정보로 지웠으면 null입니다.
+            ///   - target: 사용 대상입니다. `앱 미확인`이면 null입니다.
+            ///   - windowTitle: 창 제목입니다. 수집하지 못했거나 개인정보로 지웠으면 null입니다.
+            internal init(
+                host: Swift.String? = nil,
+                labelId: Swift.String? = nil,
+                tabTitle: Swift.String? = nil,
+                target: Components.Schemas.EvidenceTargetResponse? = nil,
+                windowTitle: Swift.String? = nil
+            ) {
+                self.host = host
+                self.labelId = labelId
+                self.tabTitle = tabTitle
+                self.target = target
+                self.windowTitle = windowTitle
+            }
+            internal enum CodingKeys: String, CodingKey {
+                case host
+                case labelId
+                case tabTitle
+                case target
+                case windowTitle
+            }
         }
         /// 사용 대상별 집중 이탈 건수입니다.
         ///
@@ -2649,15 +2719,25 @@ internal enum Components {
             ///
             /// - Remark: Generated from `#/components/schemas/EvidenceTargetCountResponse/count`.
             internal var count: Swift.Int
+            /// 사용 대상입니다. `앱 미확인`이거나 대상이 없으면 null입니다.
+            ///
+            /// - Remark: Generated from `#/components/schemas/EvidenceTargetCountResponse/target`.
+            internal var target: Components.Schemas.EvidenceTargetResponse?
             /// Creates a new `EvidenceTargetCountResponse`.
             ///
             /// - Parameters:
             ///   - count: 집중 이탈 건수입니다.
-            internal init(count: Swift.Int) {
+            ///   - target: 사용 대상입니다. `앱 미확인`이거나 대상이 없으면 null입니다.
+            internal init(
+                count: Swift.Int,
+                target: Components.Schemas.EvidenceTargetResponse? = nil
+            ) {
                 self.count = count
+                self.target = target
             }
             internal enum CodingKeys: String, CodingKey {
                 case count
+                case target
             }
         }
         /// 분석 API의 사용 대상 형식입니다.
@@ -3420,6 +3500,10 @@ internal enum Components {
         ///
         /// - Remark: Generated from `#/components/schemas/LapseContextEvidenceResponse`.
         internal struct LapseContextEvidenceResponse: Codable, Hashable, Sendable {
+            /// 고른 이탈 진입 대상 키입니다. 모든 대상이면 null입니다.
+            ///
+            /// - Remark: Generated from `#/components/schemas/LapseContextEvidenceResponse/entryTarget`.
+            internal var entryTarget: Swift.String?
             /// 이탈 시작 시각 오름차순의 집중 이탈입니다.
             ///
             /// - Remark: Generated from `#/components/schemas/LapseContextEvidenceResponse/items`.
@@ -3434,6 +3518,10 @@ internal enum Components {
             ///
             /// - Remark: Generated from `#/components/schemas/LapseContextEvidenceResponse/kind`.
             internal var kind: Components.Schemas.LapseContextEvidenceResponse.KindPayload
+            /// 고른 세션 라벨입니다. 모든 세션 라벨이면 null입니다.
+            ///
+            /// - Remark: Generated from `#/components/schemas/LapseContextEvidenceResponse/labelId`.
+            internal var labelId: Swift.String?
             /// 실제로 조회한 날짜 범위입니다.
             ///
             /// - Remark: Generated from `#/components/schemas/LapseContextEvidenceResponse/period`.
@@ -3441,21 +3529,29 @@ internal enum Components {
             /// Creates a new `LapseContextEvidenceResponse`.
             ///
             /// - Parameters:
+            ///   - entryTarget: 고른 이탈 진입 대상 키입니다. 모든 대상이면 null입니다.
             ///   - items: 이탈 시작 시각 오름차순의 집중 이탈입니다.
             ///   - kind: 답변 근거의 종류입니다.
+            ///   - labelId: 고른 세션 라벨입니다. 모든 세션 라벨이면 null입니다.
             ///   - period: 실제로 조회한 날짜 범위입니다.
             internal init(
+                entryTarget: Swift.String? = nil,
                 items: [Components.Schemas.EvidenceLapseItemResponse],
                 kind: Components.Schemas.LapseContextEvidenceResponse.KindPayload,
+                labelId: Swift.String? = nil,
                 period: Components.Schemas.EvidencePeriodResponse
             ) {
+                self.entryTarget = entryTarget
                 self.items = items
                 self.kind = kind
+                self.labelId = labelId
                 self.period = period
             }
             internal enum CodingKeys: String, CodingKey {
+                case entryTarget
                 case items
                 case kind
+                case labelId
                 case period
             }
         }
@@ -3493,6 +3589,10 @@ internal enum Components {
             ///
             /// - Remark: Generated from `#/components/schemas/LapsePatternEvidenceResponse/kind`.
             internal var kind: Components.Schemas.LapsePatternEvidenceResponse.KindPayload
+            /// 고른 세션 라벨입니다. 모든 세션 라벨이면 null입니다.
+            ///
+            /// - Remark: Generated from `#/components/schemas/LapsePatternEvidenceResponse/labelId`.
+            internal var labelId: Swift.String?
             /// 실제로 조회한 날짜 범위입니다.
             ///
             /// - Remark: Generated from `#/components/schemas/LapsePatternEvidenceResponse/period`.
@@ -3518,6 +3618,7 @@ internal enum Components {
             ///   - entryTargets: 이탈 진입 대상별 집중 이탈 건수입니다. 건수 내림차순입니다.
             ///   - insufficientEvidence: 근거 부족 여부입니다.
             ///   - kind: 답변 근거의 종류입니다.
+            ///   - labelId: 고른 세션 라벨입니다. 모든 세션 라벨이면 null입니다.
             ///   - period: 실제로 조회한 날짜 범위입니다.
             ///   - previousFocusTargets: 직전 집중 사용 대상별 집중 이탈 건수입니다.
             ///   - returns: 복귀한 이탈과 복귀하지 않은 이탈의 건수와 이탈 시간입니다.
@@ -3529,6 +3630,7 @@ internal enum Components {
                 entryTargets: [Components.Schemas.EvidenceTargetCountResponse],
                 insufficientEvidence: Swift.Bool,
                 kind: Components.Schemas.LapsePatternEvidenceResponse.KindPayload,
+                labelId: Swift.String? = nil,
                 period: Components.Schemas.EvidencePeriodResponse,
                 previousFocusTargets: [Components.Schemas.EvidenceTargetCountResponse],
                 returns: Components.Schemas.EvidenceReturnsResponse,
@@ -3540,6 +3642,7 @@ internal enum Components {
                 self.entryTargets = entryTargets
                 self.insufficientEvidence = insufficientEvidence
                 self.kind = kind
+                self.labelId = labelId
                 self.period = period
                 self.previousFocusTargets = previousFocusTargets
                 self.returns = returns
@@ -3552,6 +3655,7 @@ internal enum Components {
                 case entryTargets
                 case insufficientEvidence
                 case kind
+                case labelId
                 case period
                 case previousFocusTargets
                 case returns

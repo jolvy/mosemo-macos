@@ -278,11 +278,19 @@ OAuth cookie는 API transport가 아니라 시스템 browser session의 책임�
   (`OpenAPIValueContainer`)으로 정규화해 필수 키를 유지한다.
 - `answer.evidence` 항목은 서버가 종류를 늘릴 수 있으므로 생성기 입력에서 타입 없는 값으로
   읽는다. 모르는 `kind`가 섞여도 답변 전체가 실패하지 않는다. 근거 형식 4개는
-  `filter.schemas`로 생성 코드에 남긴다. 지금은 답변 문장만 앱 모델로 변환한다.
+  `filter.schemas`로 생성 코드에 남긴다. `AgentEvidenceMapper`가 항목마다 `kind`를 보고 해당 생성
+  형식으로 다시 읽어 `AgentQuestion.evidence`(`AgentEvidence`)로 옮기며, 모르는 `kind`나 형식이 맞지
+  않는 항목은 건너뛰고 나머지는 서버 순서를 지킨다. 근거 형식의 null 허용 필수 필드(대상, `host`,
+  창·탭 제목, `labelId`, `previousFocus`, `toMinutes`, `entryTarget`)는 `update_openapi.sh`가
+  optional로 정규화한다.
+- 화면은 답변 아래에 근거를 카드로 그린다(`AnswerEvidencePresentation.swift`의 순수 표시 규칙,
+  `AnswerEvidenceView.swift`의 Swift Charts 그래프와 표). 값은 다시 계산하지 않고, 순위 목록은 앞의
+  5개와 나머지를 합한 「그 밖 N개」 한 줄로 줄인다.
 - 자동 재전송은 화면 모델(`ActivityChatViewModel`)이 맡는다. timeout·네트워크 오류는 2초
   뒤 최대 3번, `AGENT_CONVERSATION_BUSY`는 2초 간격 최대 50번 다시 보내며 같은 질문
   `id`·`text`·`conversationId`를 쓴다. 두 횟수는 따로 센다.
-- 대화, 질문·답변 문장, 입력 중인 글은 메모리에만 두고 파일·DB·UserDefaults에 쓰지 않는다.
+- 대화, 질문·답변 문장, 답변 근거(창·탭 제목과 호스트 포함), 입력 중인 글은 메모리에만 두고
+  파일·DB·UserDefaults·로그에 쓰지 않는다.
 
 ## 오류 변환
 
@@ -370,7 +378,7 @@ scripts/update_openapi.sh
 1. 기본 모드에서는 상위 계약과 서버 스냅샷이 같은지 확인한다. 지정 경로 모드에서는 해당 서버 스냅샷을 직접 읽고, OpenAPI 3.1 및 필수 operation·응답·Device 등록 header·활동 응답을 검증한다.
    `CapturedText.originalByteLength`와 선택 가능한 응답 필드를 생성기 입력에서 정규화한다.
 2. 기존 `GeneratedSources`를 임시 위치에 백업한다.
-3. generator가 nullable `endedAt`을 누락하지 않도록 임시 입력에서 해당 속성을 optional date-time으로 정규화한다. 질문의 `conversationId`와 답변 근거 항목은 타입 없는 값으로 정규화한다. 서버 계약 파일은 수정하지 않는다.
+3. generator가 nullable `endedAt`을 누락하지 않도록 임시 입력에서 해당 속성을 optional date-time으로 정규화한다. 질문의 `conversationId`와 답변 근거 항목은 타입 없는 값으로, 근거 형식의 null 허용 필수 필드는 optional로 정규화한다. 서버 계약 파일은 수정하지 않는다.
 4. generator 입력용 `Sources/MosemoAPI/openapi.json` 링크를 임시로 만든다.
 5. command plugin으로 Swift 코드를 생성한다.
 6. `MosemoAPI` target build와 전체 `swift test`를 실행한다.
@@ -402,7 +410,8 @@ checkout한 서버 저장소의 계약 파일을 상위 계약으로 복사한�
 - Device 등록 상태의 최초 저장, 성공 후 재실행, 응답 유실 재시도, 계정별 분리,
   401·일시적 실패 보존
 - timeout과 network 오류 변환
-- 활동 에이전트 질문의 `conversationId` null 직렬화, 모르는 근거 `kind` 허용, 60초 세션,
+- 활동 에이전트 질문의 `conversationId` null 직렬화, 모르는 근거 `kind` 허용, 근거 네 종류의
+  서버 순서·필드·null 값 매핑, 60초 세션,
   `error.status`별 오류 매핑과 대화 목록·조회·삭제 경로
 
 CI 완료 조건은 다음과 같다.
