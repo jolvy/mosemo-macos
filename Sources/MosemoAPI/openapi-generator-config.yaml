@@ -18,7 +18,6 @@ filter:
     - focusSessionsCreate
     - focusSessionsComplete
     - focusSessionsList
-    - agentQuestionsAsk
     - agentQuestionsStream
     - agentQuestionStop
     - agentConversationsList

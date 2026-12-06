@@ -107,20 +107,7 @@ struct ActivityChatView: View {
                         }
                         if let pending = model.conversation.pending {
                             questionView(pending.text).id(pending.id)
-                            switch pending.state {
-                            case .sending:
-                                HStack(spacing: 10) {
-                                    ProgressView().controlSize(.small)
-                                    Text("활동을 살펴보고 답변을 만드는 중입니다…")
-                                        .font(.callout).foregroundStyle(.secondary)
-                                }
-                            case .failed(let message):
-                                VStack(alignment: .leading, spacing: 8) {
-                                    Text(message).font(.callout).foregroundStyle(.red)
-                                    Button("다시 보내기", systemImage: "arrow.clockwise", action: model.resend)
-                                        .accessibilityIdentifier("chat-resend")
-                                }
-                            }
+                            pendingAnswerView(pending)
                         }
                         Color.clear.frame(height: 1).id("chat-bottom")
                     }
@@ -131,6 +118,8 @@ struct ActivityChatView: View {
                 }
                 .onChange(of: model.conversation.questions.count) { _, _ in proxy.scrollTo("chat-bottom", anchor: .bottom) }
                 .onChange(of: model.conversation.pending?.id) { _, _ in proxy.scrollTo("chat-bottom", anchor: .bottom) }
+                .onChange(of: model.conversation.pending?.answerText) { _, _ in proxy.scrollTo("chat-bottom", anchor: .bottom) }
+                .onChange(of: model.conversation.pending?.steps.count) { _, _ in proxy.scrollTo("chat-bottom", anchor: .bottom) }
                 .onChange(of: model.selectedConversationID) { _, _ in proxy.scrollTo("chat-bottom", anchor: .bottom) }
             }
             Divider()
@@ -175,12 +164,53 @@ struct ActivityChatView: View {
                 .textSelection(.enabled)
                 .lineSpacing(5)
                 .fixedSize(horizontal: false, vertical: true)
+            if question.stopped {
+                Text("중단됨").font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("chat-answer-stopped")
+            }
             Button(copiedQuestionID == question.id ? "복사됨" : "답변 복사", systemImage: "doc.on.doc") {
                 NSPasteboard.general.clearContents()
                 if NSPasteboard.general.setString(question.answer, forType: .string) { copiedQuestionID = question.id }
             }
             .buttonStyle(.borderless).font(.caption).foregroundStyle(.secondary)
             AnswerEvidenceList(evidence: question.evidence)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func pendingAnswerView(_ pending: ChatPendingQuestion) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Mosemo").font(.caption.weight(.semibold)).foregroundStyle(.mint)
+            ForEach(pending.steps.indices, id: \.self) { index in
+                Label(pending.steps[index], systemImage: "checkmark.circle")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            if !pending.answerText.isEmpty {
+                Text(pending.answerText)
+                    .textSelection(.enabled)
+                    .lineSpacing(5)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(pending.state == .sending ? .primary : .secondary)
+            }
+            switch pending.state {
+            case .sending:
+                if pending.answerText.isEmpty {
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text("생각 중…").font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+                if pending.stopFailed {
+                    Text(ActivityChatViewModel.stopFailure).font(.callout).foregroundStyle(.red)
+                        .accessibilityIdentifier("chat-stop-failed")
+                }
+            case .failed(let message):
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(message).font(.callout).foregroundStyle(.red)
+                    Button("다시 보내기", systemImage: "arrow.clockwise", action: model.resend)
+                        .accessibilityIdentifier("chat-resend")
+                }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -213,11 +243,17 @@ struct ActivityChatView: View {
                             .accessibilityIdentifier("chat-notice")
                     }
                     Spacer()
-                    Button("보내기", systemImage: "arrow.up") { model.send() }
-                        .buttonStyle(.borderedProminent).tint(.mint)
-                        .disabled(model.conversation.isAwaitingAnswer
-                            || model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        .accessibilityIdentifier("chat-send")
+                    if model.conversation.isAwaitingAnswer {
+                        Button("중단", systemImage: "stop.fill", action: model.stop)
+                            .buttonStyle(.bordered)
+                            .disabled(model.conversation.pending?.isStoppable != true)
+                            .accessibilityIdentifier("chat-stop")
+                    } else {
+                        Button("보내기", systemImage: "arrow.up") { model.send() }
+                            .buttonStyle(.borderedProminent).tint(.mint)
+                            .disabled(model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .accessibilityIdentifier("chat-send")
+                    }
                 }
             }
             .padding(12)

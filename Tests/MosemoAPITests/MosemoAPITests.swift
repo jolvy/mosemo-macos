@@ -1878,40 +1878,6 @@ final class MosemoAPITests: XCTestCase {
         MemoryAccessTokenStore(token: .init(value: "agent-token", expiresAt: now.addingTimeInterval(60)))
     }
 
-    func testAgentQuestionSendsExplicitNullConversationAndMapsAnswer() async throws {
-        let recorder = JSONBodyRecorder()
-        let json = agentQuestionJSON()
-        let transport = RecordingClientTransport { request, body, _, operationID in
-            let data = try await Data(collecting: body!, upTo: 1 << 20)
-            await recorder.record(request: request, operationID: operationID, body: data)
-            return (HTTPResponse(status: .ok, headerFields: [.contentType: "application/json"]), HTTPBody(Data(json.utf8)))
-        }
-        let client = makeTransportClient(tokenStore: agentTokenStore(), transport: transport)
-        let questionID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
-
-        let question = try await client.askAgentQuestion(id: questionID, conversationID: nil, text: "요즘 뭐가 집중을 깨?")
-
-        XCTAssertEqual(question, AgentQuestion(
-            id: questionID, conversationID: UUID(uuidString: "33333333-3333-3333-3333-333333333333")!,
-            text: "요즘 뭐가 집중을 깨?", askedAt: Date(timeIntervalSince1970: 1_796_083_200), answerText: "메신저 알림이에요."))
-        let sentRequests = await recorder.requests()
-        let sent = try XCTUnwrap(sentRequests.first)
-        XCTAssertEqual(sent.operationID, Operations.AgentQuestionsAsk.id)
-        XCTAssertEqual(sent.request.headerFields[.authorization], "Bearer agent-token")
-        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: sent.body) as? [String: Any])
-        XCTAssertTrue(object.keys.contains("conversationId"))
-        XCTAssertTrue(object["conversationId"] is NSNull)
-        XCTAssertEqual(object["id"] as? String, "11111111-1111-1111-1111-111111111111")
-        XCTAssertEqual(object["text"] as? String, "요즘 뭐가 집중을 깨?")
-
-        let conversationID = UUID(uuidString: "33333333-3333-3333-3333-333333333333")!
-        _ = try await client.askAgentQuestion(id: questionID, conversationID: conversationID, text: "이어서")
-        let allRequests = await recorder.requests()
-        let followUp = try XCTUnwrap(allRequests.last)
-        let followUpObject = try XCTUnwrap(JSONSerialization.jsonObject(with: followUp.body) as? [String: Any])
-        XCTAssertEqual(followUpObject["conversationId"] as? String, "33333333-3333-3333-3333-333333333333")
-    }
-
     func testAgentAnswerToleratesUnknownEvidenceKind() async throws {
         let evidence = #"[{"kind":"futureKind","anything":[1,2]},{"kind":"targetTransitions","period":{"from":"2026-11-30","to":"2026-12-01"},"count":3,"shortDwellCount":1}]"#
         let json = agentQuestionJSON(evidence: evidence)
@@ -1919,7 +1885,8 @@ final class MosemoAPITests: XCTestCase {
             (HTTPResponse(status: .ok, headerFields: [.contentType: "application/json"]), HTTPBody(Data(json.utf8)))
         })
 
-        let question = try await client.askAgentQuestion(id: UUID(), conversationID: nil, text: "요즘 뭐가 집중을 깨?")
+        let stored = try await client.stopAgentQuestion(id: UUID())
+        let question = try XCTUnwrap(stored)
 
         XCTAssertEqual(question.text, "요즘 뭐가 집중을 깨?")
         XCTAssertEqual(question.answerText, "메신저 알림이에요.")
@@ -1943,7 +1910,8 @@ final class MosemoAPITests: XCTestCase {
         let client = makeTransportClient(tokenStore: agentTokenStore(), transport: RecordingClientTransport { _, _, _, _ in
             (HTTPResponse(status: .ok, headerFields: [.contentType: "application/json"]), HTTPBody(Data(json.utf8)))
         })
-        return try await client.askAgentQuestion(id: UUID(), conversationID: nil, text: "질문").evidence
+        let stored = try await client.stopAgentQuestion(id: UUID())
+        return try XCTUnwrap(stored).evidence
     }
 
     // Issue #64 AC-1
@@ -2047,7 +2015,7 @@ final class MosemoAPITests: XCTestCase {
         for (output, expected) in cases {
             let client = makeTransportClient(tokenStore: agentTokenStore(), transport: RecordingClientTransport { _, _, _, _ in output })
             await assertAPIError(expected) {
-                try await client.askAgentQuestion(id: UUID(), conversationID: nil, text: "질문")
+                try await client.streamAgentQuestion(id: UUID(), conversationID: nil, text: "질문")
             }
         }
         let conversationID = UUID()
@@ -2070,7 +2038,7 @@ final class MosemoAPITests: XCTestCase {
         await assertAPIError(.timedOut) {
             try await self.makeTransportClient(tokenStore: self.agentTokenStore(), transport: RecordingClientTransport { _, _, _, _ in
                 throw URLError(.timedOut)
-            }).askAgentQuestion(id: UUID(), conversationID: nil, text: "질문")
+            }).streamAgentQuestion(id: UUID(), conversationID: nil, text: "질문")
         }
     }
 
@@ -2357,10 +2325,10 @@ final class MosemoAPITests: XCTestCase {
         })
 
         let conversation = try await client.agentConversation(id: Self.conversationID)
-        let asked = try await client.askAgentQuestion(id: Self.questionID, conversationID: nil, text: "질문")
+        let stopped = try await client.stopAgentQuestion(id: Self.questionID)
 
         XCTAssertEqual(conversation.questions.map(\.stopped), [true, false])
-        XCTAssertTrue(asked.stopped)
+        XCTAssertEqual(stopped?.stopped, true)
     }
 
     private func makeClient(
@@ -2570,9 +2538,6 @@ private struct MockGeneratedAPI: APIProtocol {
         .undocumented(statusCode: 500, .init())
     }
 
-    func agentQuestionsAsk(_ input: Operations.AgentQuestionsAsk.Input) async throws -> Operations.AgentQuestionsAsk.Output {
-        .undocumented(statusCode: 500, .init())
-    }
     func agentQuestionsStream(_ input: Operations.AgentQuestionsStream.Input) async throws -> Operations.AgentQuestionsStream.Output {
         .undocumented(statusCode: 500, .init())
     }

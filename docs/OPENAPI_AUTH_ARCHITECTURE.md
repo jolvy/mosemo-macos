@@ -133,7 +133,7 @@ AES-GCM으로 본문을 암호화한다. 암호화 키는 Debug·Release 모두 
 | 생성 모드 | `types`, `client` |
 | 접근 수준 | `internal` |
 | 이름 전략 | `idiomatic` |
-| 포함 operation | token 교환, 현재 계정 조회, 라벨 목록·검토 타임라인·구간 상태 조회, Device 등록, 활동 레코드 생성, 관찰 타임라인 조회, 활동 에이전트 질문·스트리밍 질문·답변 중단·대화 목록·대화 조회·대화 삭제 |
+| 포함 operation | token 교환, 현재 계정 조회, 라벨 목록·검토 타임라인·구간 상태 조회, Device 등록, 활동 레코드 생성, 관찰 타임라인 조회, 활동 에이전트 스트리밍 질문·답변 중단·대화 목록·대화 조회·대화 삭제 |
 | 포함 schema | 활동 에이전트 근거 형식 4개(`LapsePatternEvidenceResponse`, `LapseContextEvidenceResponse`, `UsageEvidenceResponse`, `TargetTransitionsEvidenceResponse`), 스트리밍 질문 이벤트 형식 4개(`QuestionAcceptedEvent`, `AnswerTextEvent`, `AnswerTextRollbackEvent`, `QuestionCancelledEvent`) |
 | generator | `1.13.0` |
 | runtime | `1.12.0` |
@@ -146,7 +146,7 @@ AES-GCM으로 본문을 암호화한다. 암호화 키는 Debug·Release 모두 
 `POST /api/v1/devices`, `POST /api/v1/activities`,
 `GET /api/v1/labels`, `GET /api/v1/activities/label-timeline`,
 `GET /api/v1/activities/segments/{segment_id}/label-state`,
-`GET /api/v1/activities/timeline`, `POST /api/v1/agent/questions`,
+`GET /api/v1/activities/timeline`,
 `POST /api/v1/agent/questions/stream`, `POST /api/v1/agent/questions/{question_id}/stop`,
 `GET /api/v1/agent/conversations`, `GET`·`DELETE /api/v1/agent/conversations/{conversation_id}`이다.
 
@@ -270,11 +270,11 @@ OAuth cookie는 API transport가 아니라 시스템 browser session의 책임�
 
 ### 활동 에이전트
 
-`ActivityAgentServing`이 질문 보내기(한 번에 받기·스트리밍), 답변 중단, 대화 목록·조회·삭제를
+`ActivityAgentServing`이 스트리밍 질문 보내기, 답변 중단, 대화 목록·조회·삭제를
 공개한다. 답변 하나의 처리 상한이 45초이므로 질문은 이벤트 사이(request) 60초, 전체(resource)
 120초의 별도 ephemeral 세션(`agentQuestionSessionConfiguration()`)으로 보낸다. 답변 중단은
 서버가 중단 처리를 끝낸 뒤 응답하므로 15초 세션(`agentStopSessionConfiguration()`)으로 보낸다.
-한 번에 받는 질문(`askAgentQuestion`)은 화면이 스트리밍으로 옮겨 갈 때(#71) 지운다.
+한 번에 받는 질문(`POST /api/v1/agent/questions`)은 쓰지 않으며 생성 코드에도 없다.
 
 - 스트리밍 질문(`streamAgentQuestion`)은 200 `text/event-stream` 본문을
   `asDecodedServerSentEvents()`로 읽고 `event` 이름으로 `data`의 형식을 골라
@@ -313,9 +313,19 @@ OAuth cookie는 API transport가 아니라 시스템 browser session의 책임�
 - 화면은 답변 아래에 근거를 카드로 그린다(`AnswerEvidencePresentation.swift`의 순수 표시 규칙,
   `AnswerEvidenceView.swift`의 Swift Charts 그래프와 표). 값은 다시 계산하지 않고, 순위 목록은 앞의
   5개와 나머지를 합한 「그 밖 N개」 한 줄로 줄인다.
-- 자동 재전송은 화면 모델(`ActivityChatViewModel`)이 맡는다. timeout·네트워크 오류는 2초
-  뒤 최대 3번, `AGENT_CONVERSATION_BUSY`는 2초 간격 최대 50번 다시 보내며 같은 질문
-  `id`·`text`·`conversationId`를 쓴다. 두 횟수는 따로 센다.
+- 자동 재전송은 화면 모델(`ActivityChatViewModel`)이 맡는다. 스트림이 열리기 전의 timeout·네트워크
+  오류와 끝 이벤트 없는 끊김(`agentStreamInterrupted`)은 2초 뒤 최대 3번,
+  `AGENT_CONVERSATION_BUSY`는 2초 간격 최대 50번 다시 보내며 같은 질문 `id`·`text`·`conversationId`를
+  쓴다. 두 횟수는 따로 센다.
+- 화면 모델은 이벤트를 받는 대로 답변 자리에 반영한다. `text`는 이어 붙이고, `textRollback`은 글을
+  비우고, `accepted`는 글과 조회 단계를 비운다(재접수면 답변이 처음부터 다시 온다). `evidence`는 근거
+  종류별 문구 한 줄을 조회 단계로 쌓는다. `done`의 본문으로 확정하고 그 `conversationId`를 대화의
+  서버 식별자로 정한다.
+- 한 질문은 `done`, `cancelled`, `error`, 중단 응답 200·204 가운데 처음 온 것 하나로 끝난다. 보내기와
+  「다시 보내기」마다 시도 식별자를 새로 두고, 끝난 질문이나 이전 시도의 이벤트·중단 응답은 무시한다.
+- 「중단」은 `accepted`를 받았거나 재전송이 `AGENT_CONVERSATION_BUSY`를 받은 뒤 누를 수 있다. 중단
+  응답을 기다리는 동안 열린 스트림은 그대로 받고 자동 재전송은 보내지 않는다. 중단 요청이 실패하면
+  질문이 끝나지 않았을 때만 문구를 보이고, 멈춰 둔 재전송을 다시 시작한다.
 - 대화, 질문·답변 문장, 답변 근거(창·탭 제목과 호스트 포함), 입력 중인 글은 메모리에만 두고
   파일·DB·UserDefaults·로그에 쓰지 않는다.
 
