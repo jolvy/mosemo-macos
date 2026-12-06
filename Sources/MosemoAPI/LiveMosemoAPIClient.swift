@@ -913,7 +913,11 @@ extension LiveMosemoAPIClient: ActivityAgentServing {
             case .internalServerError: throw Self.error(forHTTPStatus: 500)
             case .undocumented(let code, _): throw Self.error(forHTTPStatus: code)
             }
-        } catch { throw await mappedAgentError(error) }
+        } catch {
+            // A cancelled attempt must not read as a network failure that the caller would send again.
+            if Task.isCancelled { throw CancellationError() }
+            throw await mappedAgentError(error)
+        }
     }
 
     public func stopAgentQuestion(id: UUID) async throws -> AgentQuestion? {

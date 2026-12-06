@@ -52,7 +52,7 @@ enum AgentQuestionEventReader {
                 }
                 return .accepted(id: id, conversationID: conversationID, askedAt: accepted.askedAt)
             case "evidence":
-                let item = try decoder.decode(OpenAPIValueContainer.self, from: data)
+                guard let item = try? decoder.decode(OpenAPIValueContainer.self, from: data) else { return nil }
                 return AgentEvidenceMapper.evidence([item]).first.map(AgentQuestionEvent.evidence)
             case "text":
                 return .text(try decoder.decode(Components.Schemas.AnswerTextEvent.self, from: data).delta)

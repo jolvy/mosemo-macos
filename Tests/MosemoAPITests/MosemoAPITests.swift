@@ -2136,6 +2136,7 @@ final class MosemoAPITests: XCTestCase {
             + ": keep-alive\n\n"
             + sse("evidence", Self.usageJSON)
             + sse("evidence", unknownEvidence)
+            + sse("evidence", "not json")
             + sse("text", #"{"delta":"메신저 "}"#)
             + sse("futureEvent", #"{"anything":true}"#)
             + sse("textRollback", "{}")
@@ -2261,6 +2262,19 @@ final class MosemoAPITests: XCTestCase {
         let brokenResult = await collect(try await broken.streamAgentQuestion(id: UUID(), conversationID: nil, text: "질문"))
         XCTAssertEqual(brokenResult.events, [.text("조각")])
         XCTAssertEqual(brokenResult.error as? MosemoAPIError, .agentStreamInterrupted)
+
+        let waiting = makeTransportClient(tokenStore: agentTokenStore(), transport: RecordingClientTransport { _, _, _, _ in
+            try await Task.sleep(for: .seconds(30))
+            throw URLError(.cancelled)
+        })
+        let attempt = Task { try await waiting.streamAgentQuestion(id: UUID(), conversationID: nil, text: "질문") }
+        attempt.cancel()
+        do {
+            _ = try await attempt.value
+            XCTFail("A cancelled attempt opened a stream")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
     }
 
     // Issue #70 AC-4
