@@ -88,6 +88,20 @@ internal protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /api/v1/agent/questions`.
     /// - Remark: Generated from `#/paths//api/v1/agent/questions/post(agentQuestionsAsk)`.
     func agentQuestionsAsk(_ input: Operations.AgentQuestionsAsk.Input) async throws -> Operations.AgentQuestionsAsk.Output
+    /// 에이전트에게 스트리밍 질문
+    ///
+    /// 질문을 접수한 뒤 답변이 만들어지는 대로 Server-Sent Events로 보냅니다. 요청 본문과 접수 규칙은 `에이전트에게 질문`과 같고 두 API는 질문 `id`를 함께 씁니다. 각 이벤트는 `event` 줄에 이름, `data` 줄에 JSON이 옵니다: `accepted`(`QuestionAcceptedEvent`, 접수 직후 한 번), `evidence`(답변 근거 항목 하나, 조회가 끝날 때마다), `text`(`AnswerTextEvent`, 모델이 문장을 내는 대로), `textRollback`(`AnswerTextRollbackEvent`, 그때까지 받은 `text`를 모두 버림), `done`(`QuestionResponse`, 답변을 저장한 뒤 한 번), `cancelled`(`QuestionCancelledEvent`, 문장 없이 답변 중단되어 질문을 저장하지 않을 때 한 번), `error`(`ErrorResponse`, `AGENT_ANSWER_UNAVAILABLE`, 답변을 만들지 못했을 때 한 번). 새로 접수된 질문의 스트림은 `accepted`로 시작해 `done`·`cancelled`·`error` 중 하나로 끝납니다. 답변이 저장된 질문의 재전송은 모델을 부르지 않고 `done` 하나만 보냅니다. 접수 전의 거절은 스트림을 열지 않고 오류 응답으로 옵니다. 연결이 끊겨도 답변은 끝까지 만들어 저장하며 끊긴 스트림을 이어 받을 수는 없습니다. 보낼 이벤트가 없는 동안 연결 유지 주석 줄이 옵니다. 모르는 이벤트 이름은 건너뜁니다.
+    ///
+    /// - Remark: HTTP `POST /api/v1/agent/questions/stream`.
+    /// - Remark: Generated from `#/paths//api/v1/agent/questions/stream/post(agentQuestionsStream)`.
+    func agentQuestionsStream(_ input: Operations.AgentQuestionsStream.Input) async throws -> Operations.AgentQuestionsStream.Output
+    /// 답변 중단
+    ///
+    /// 답변을 만드는 중인 질문의 답변 만들기를 멈추고, 중단 처리가 끝난 뒤 응답합니다. 요청 본문은 없습니다. 모델이 낸 문장(조회를 불렀으면 마지막 조회 뒤의 문장)이 있으면 `stopped`가 true인 답변으로 저장해 200으로 반환하고, 없으면 질문을 저장하지 않고 204를 반환합니다. 정해진 대기 시간 안에 중단 처리가 끝나지 않으면 질문을 저장하지 않고 204를 반환합니다. 이미 답변이 저장된 질문은 그 답변을 바꾸지 않고 200으로 반환합니다. 없는 질문과 다른 계정의 질문은 204입니다. 질문 받기를 끈 설정과 사용량 정책의 영향을 받지 않습니다. 스트림이 열려 있으면 같은 결과가 `done` 또는 `cancelled` 이벤트로도 옵니다.
+    ///
+    /// - Remark: HTTP `POST /api/v1/agent/questions/{question_id}/stop`.
+    /// - Remark: Generated from `#/paths//api/v1/agent/questions/{question_id}/stop/post(agentQuestionStop)`.
+    func agentQuestionStop(_ input: Operations.AgentQuestionStop.Input) async throws -> Operations.AgentQuestionStop.Output
     /// 액세스 토큰 발급
     ///
     /// Kakao 로그인 callback에서 발급한 일회용 인증 코드와 PKCE code verifier를 검증한 뒤 Mosemo 액세스 토큰을 발급합니다. 인증 코드의 계정이 삭제됨이면 토큰을 발급하지 않고 403을 반환합니다.
@@ -279,6 +293,36 @@ extension APIProtocol {
         try await agentQuestionsAsk(Operations.AgentQuestionsAsk.Input(
             headers: headers,
             body: body
+        ))
+    }
+    /// 에이전트에게 스트리밍 질문
+    ///
+    /// 질문을 접수한 뒤 답변이 만들어지는 대로 Server-Sent Events로 보냅니다. 요청 본문과 접수 규칙은 `에이전트에게 질문`과 같고 두 API는 질문 `id`를 함께 씁니다. 각 이벤트는 `event` 줄에 이름, `data` 줄에 JSON이 옵니다: `accepted`(`QuestionAcceptedEvent`, 접수 직후 한 번), `evidence`(답변 근거 항목 하나, 조회가 끝날 때마다), `text`(`AnswerTextEvent`, 모델이 문장을 내는 대로), `textRollback`(`AnswerTextRollbackEvent`, 그때까지 받은 `text`를 모두 버림), `done`(`QuestionResponse`, 답변을 저장한 뒤 한 번), `cancelled`(`QuestionCancelledEvent`, 문장 없이 답변 중단되어 질문을 저장하지 않을 때 한 번), `error`(`ErrorResponse`, `AGENT_ANSWER_UNAVAILABLE`, 답변을 만들지 못했을 때 한 번). 새로 접수된 질문의 스트림은 `accepted`로 시작해 `done`·`cancelled`·`error` 중 하나로 끝납니다. 답변이 저장된 질문의 재전송은 모델을 부르지 않고 `done` 하나만 보냅니다. 접수 전의 거절은 스트림을 열지 않고 오류 응답으로 옵니다. 연결이 끊겨도 답변은 끝까지 만들어 저장하며 끊긴 스트림을 이어 받을 수는 없습니다. 보낼 이벤트가 없는 동안 연결 유지 주석 줄이 옵니다. 모르는 이벤트 이름은 건너뜁니다.
+    ///
+    /// - Remark: HTTP `POST /api/v1/agent/questions/stream`.
+    /// - Remark: Generated from `#/paths//api/v1/agent/questions/stream/post(agentQuestionsStream)`.
+    internal func agentQuestionsStream(
+        headers: Operations.AgentQuestionsStream.Input.Headers = .init(),
+        body: Operations.AgentQuestionsStream.Input.Body
+    ) async throws -> Operations.AgentQuestionsStream.Output {
+        try await agentQuestionsStream(Operations.AgentQuestionsStream.Input(
+            headers: headers,
+            body: body
+        ))
+    }
+    /// 답변 중단
+    ///
+    /// 답변을 만드는 중인 질문의 답변 만들기를 멈추고, 중단 처리가 끝난 뒤 응답합니다. 요청 본문은 없습니다. 모델이 낸 문장(조회를 불렀으면 마지막 조회 뒤의 문장)이 있으면 `stopped`가 true인 답변으로 저장해 200으로 반환하고, 없으면 질문을 저장하지 않고 204를 반환합니다. 정해진 대기 시간 안에 중단 처리가 끝나지 않으면 질문을 저장하지 않고 204를 반환합니다. 이미 답변이 저장된 질문은 그 답변을 바꾸지 않고 200으로 반환합니다. 없는 질문과 다른 계정의 질문은 204입니다. 질문 받기를 끈 설정과 사용량 정책의 영향을 받지 않습니다. 스트림이 열려 있으면 같은 결과가 `done` 또는 `cancelled` 이벤트로도 옵니다.
+    ///
+    /// - Remark: HTTP `POST /api/v1/agent/questions/{question_id}/stop`.
+    /// - Remark: Generated from `#/paths//api/v1/agent/questions/{question_id}/stop/post(agentQuestionStop)`.
+    internal func agentQuestionStop(
+        path: Operations.AgentQuestionStop.Input.Path,
+        headers: Operations.AgentQuestionStop.Input.Headers = .init()
+    ) async throws -> Operations.AgentQuestionStop.Output {
+        try await agentQuestionStop(Operations.AgentQuestionStop.Input(
+            path: path,
+            headers: headers
         ))
     }
     /// 액세스 토큰 발급
@@ -869,6 +913,10 @@ internal enum Components {
             ///
             /// - Remark: Generated from `#/components/schemas/AnswerResponse/insufficientEvidence`.
             internal var insufficientEvidence: Swift.Bool
+            /// 답변 중단으로 끝난 답변이면 true입니다. 이때 `text`는 중단할 때까지 모델이 낸 문장입니다.
+            ///
+            /// - Remark: Generated from `#/components/schemas/AnswerResponse/stopped`.
+            internal var stopped: Swift.Bool
             /// 모델이 쓴 답변 문장입니다.
             ///
             /// - Remark: Generated from `#/components/schemas/AnswerResponse/text`.
@@ -878,22 +926,50 @@ internal enum Components {
             /// - Parameters:
             ///   - evidence: 답변하며 호출한 조회의 결과를 호출한 순서대로 붙인 목록입니다. 답변을 만든 시점의 값이며 `kind`로 형식을 구분합니다. 모르는 `kind`는 건너뜁니다.
             ///   - insufficientEvidence: 답변 근거의 이탈 패턴 항목 중 하나라도 근거 부족이면 true입니다.
+            ///   - stopped: 답변 중단으로 끝난 답변이면 true입니다. 이때 `text`는 중단할 때까지 모델이 낸 문장입니다.
             ///   - text: 모델이 쓴 답변 문장입니다.
             internal init(
                 evidence: [OpenAPIRuntime.OpenAPIValueContainer],
                 insufficientEvidence: Swift.Bool,
+                stopped: Swift.Bool,
                 text: Swift.String
             ) {
                 self.evidence = evidence
                 self.insufficientEvidence = insufficientEvidence
+                self.stopped = stopped
                 self.text = text
             }
             internal enum CodingKeys: String, CodingKey {
                 case evidence
                 case insufficientEvidence
+                case stopped
                 case text
             }
         }
+        /// 스트리밍 질문의 `text` 이벤트: 모델이 낸 문장 조각입니다.
+        ///
+        /// - Remark: Generated from `#/components/schemas/AnswerTextEvent`.
+        internal struct AnswerTextEvent: Codable, Hashable, Sendable {
+            /// 앞에 받은 문장에 이어 붙일 조각입니다.
+            ///
+            /// - Remark: Generated from `#/components/schemas/AnswerTextEvent/delta`.
+            internal var delta: Swift.String
+            /// Creates a new `AnswerTextEvent`.
+            ///
+            /// - Parameters:
+            ///   - delta: 앞에 받은 문장에 이어 붙일 조각입니다.
+            internal init(delta: Swift.String) {
+                self.delta = delta
+            }
+            internal enum CodingKeys: String, CodingKey {
+                case delta
+            }
+        }
+        /// 스트리밍 질문의 `textRollback` 이벤트입니다. 이 질문에서 그때까지 받은 `text`를
+        /// 모두 버립니다. 그 문장은 답변이 아니라 조회 전 문장이었습니다.
+        ///
+        /// - Remark: Generated from `#/components/schemas/AnswerTextRollbackEvent`.
+        internal typealias AnswerTextRollbackEvent = OpenAPIRuntime.OpenAPIObjectContainer
         /// Application identifiers observed independently by the client.
         ///
         /// - Remark: Generated from `#/components/schemas/AppContext`.
@@ -3924,6 +4000,63 @@ internal enum Components {
             }
             internal enum CodingKeys: String, CodingKey {
                 case status
+            }
+        }
+        /// 스트리밍 질문의 `accepted` 이벤트: 질문을 접수했습니다.
+        ///
+        /// - Remark: Generated from `#/components/schemas/QuestionAcceptedEvent`.
+        internal struct QuestionAcceptedEvent: Codable, Hashable, Sendable {
+            /// 서버가 질문을 받은 시각입니다.
+            ///
+            /// - Remark: Generated from `#/components/schemas/QuestionAcceptedEvent/askedAt`.
+            internal var askedAt: Foundation.Date
+            /// 질문이 속한 대화입니다. 새 대화면 서버가 만든 식별자입니다.
+            ///
+            /// - Remark: Generated from `#/components/schemas/QuestionAcceptedEvent/conversationId`.
+            internal var conversationId: Swift.String
+            /// 클라이언트가 만든 질문 식별자입니다.
+            ///
+            /// - Remark: Generated from `#/components/schemas/QuestionAcceptedEvent/id`.
+            internal var id: Swift.String
+            /// Creates a new `QuestionAcceptedEvent`.
+            ///
+            /// - Parameters:
+            ///   - askedAt: 서버가 질문을 받은 시각입니다.
+            ///   - conversationId: 질문이 속한 대화입니다. 새 대화면 서버가 만든 식별자입니다.
+            ///   - id: 클라이언트가 만든 질문 식별자입니다.
+            internal init(
+                askedAt: Foundation.Date,
+                conversationId: Swift.String,
+                id: Swift.String
+            ) {
+                self.askedAt = askedAt
+                self.conversationId = conversationId
+                self.id = id
+            }
+            internal enum CodingKeys: String, CodingKey {
+                case askedAt
+                case conversationId
+                case id
+            }
+        }
+        /// 스트리밍 질문의 `cancelled` 이벤트: 문장 없이 답변 중단되어 질문을 저장하지
+        /// 않았습니다.
+        ///
+        /// - Remark: Generated from `#/components/schemas/QuestionCancelledEvent`.
+        internal struct QuestionCancelledEvent: Codable, Hashable, Sendable {
+            /// 클라이언트가 만든 질문 식별자입니다.
+            ///
+            /// - Remark: Generated from `#/components/schemas/QuestionCancelledEvent/id`.
+            internal var id: Swift.String
+            /// Creates a new `QuestionCancelledEvent`.
+            ///
+            /// - Parameters:
+            ///   - id: 클라이언트가 만든 질문 식별자입니다.
+            internal init(id: Swift.String) {
+                self.id = id
+            }
+            internal enum CodingKeys: String, CodingKey {
+                case id
             }
         }
         /// 에이전트에게 보내는 질문입니다.
@@ -10564,6 +10697,1397 @@ internal enum Operations {
                     default:
                         try throwUnexpectedResponseStatus(
                             expectedStatus: "serviceUnavailable",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        internal enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            internal init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            internal var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            internal static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// 에이전트에게 스트리밍 질문
+    ///
+    /// 질문을 접수한 뒤 답변이 만들어지는 대로 Server-Sent Events로 보냅니다. 요청 본문과 접수 규칙은 `에이전트에게 질문`과 같고 두 API는 질문 `id`를 함께 씁니다. 각 이벤트는 `event` 줄에 이름, `data` 줄에 JSON이 옵니다: `accepted`(`QuestionAcceptedEvent`, 접수 직후 한 번), `evidence`(답변 근거 항목 하나, 조회가 끝날 때마다), `text`(`AnswerTextEvent`, 모델이 문장을 내는 대로), `textRollback`(`AnswerTextRollbackEvent`, 그때까지 받은 `text`를 모두 버림), `done`(`QuestionResponse`, 답변을 저장한 뒤 한 번), `cancelled`(`QuestionCancelledEvent`, 문장 없이 답변 중단되어 질문을 저장하지 않을 때 한 번), `error`(`ErrorResponse`, `AGENT_ANSWER_UNAVAILABLE`, 답변을 만들지 못했을 때 한 번). 새로 접수된 질문의 스트림은 `accepted`로 시작해 `done`·`cancelled`·`error` 중 하나로 끝납니다. 답변이 저장된 질문의 재전송은 모델을 부르지 않고 `done` 하나만 보냅니다. 접수 전의 거절은 스트림을 열지 않고 오류 응답으로 옵니다. 연결이 끊겨도 답변은 끝까지 만들어 저장하며 끊긴 스트림을 이어 받을 수는 없습니다. 보낼 이벤트가 없는 동안 연결 유지 주석 줄이 옵니다. 모르는 이벤트 이름은 건너뜁니다.
+    ///
+    /// - Remark: HTTP `POST /api/v1/agent/questions/stream`.
+    /// - Remark: Generated from `#/paths//api/v1/agent/questions/stream/post(agentQuestionsStream)`.
+    internal enum AgentQuestionsStream {
+        internal static let id: Swift.String = "agentQuestionsStream"
+        internal struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/header`.
+            internal struct Headers: Sendable, Hashable {
+                internal var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AgentQuestionsStream.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                internal init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AgentQuestionsStream.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            internal var headers: Operations.AgentQuestionsStream.Input.Headers
+            /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/requestBody`.
+            internal enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/requestBody/content/application\/json`.
+                case json(Components.Schemas.QuestionRequest)
+            }
+            internal var body: Operations.AgentQuestionsStream.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - headers:
+            ///   - body:
+            internal init(
+                headers: Operations.AgentQuestionsStream.Input.Headers = .init(),
+                body: Operations.AgentQuestionsStream.Input.Body
+            ) {
+                self.headers = headers
+                self.body = body
+            }
+        }
+        internal enum Output: Sendable, Hashable {
+            internal struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/200/headers`.
+                internal struct Headers: Sendable, Hashable {
+                    /// 응답을 저장하지 않도록 no-store를 포함해 설정됩니다.
+                    ///
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/200/headers/Cache-Control`.
+                    internal var cacheControl: Swift.String?
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: 응답을 저장하지 않도록 no-store를 포함해 설정됩니다.
+                    internal init(cacheControl: Swift.String? = nil) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                internal var headers: Operations.AgentQuestionsStream.Output.Ok.Headers
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/200/content`.
+                internal enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/200/content/text\/event-stream`.
+                    case textEventStream(OpenAPIRuntime.HTTPBody)
+                    /// The associated value of the enum case if `self` is `.textEventStream`.
+                    ///
+                    /// - Throws: An error if `self` is not `.textEventStream`.
+                    /// - SeeAlso: `.textEventStream`.
+                    internal var textEventStream: OpenAPIRuntime.HTTPBody {
+                        get throws {
+                            switch self {
+                            case let .textEventStream(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                internal var body: Operations.AgentQuestionsStream.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                internal init(
+                    headers: Operations.AgentQuestionsStream.Output.Ok.Headers = .init(),
+                    body: Operations.AgentQuestionsStream.Output.Ok.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// 질문 하나의 이벤트 스트림입니다.
+            ///
+            /// - Remark: Generated from `#/paths//api/v1/agent/questions/stream/post(agentQuestionsStream)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.AgentQuestionsStream.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            internal var ok: Operations.AgentQuestionsStream.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            internal struct Unauthorized: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/401/headers`.
+                internal struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/401/headers/Cache-Control`.
+                    internal enum CacheControlPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    ///
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/401/headers/Cache-Control`.
+                    internal var cacheControl: Operations.AgentQuestionsStream.Output.Unauthorized.Headers.CacheControlPayload?
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/401/headers/WWW-Authenticate`.
+                    internal enum WWWAuthenticatePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case bearer = "Bearer"
+                    }
+                    /// 클라이언트가 사용해야 하는 인증 방식입니다.
+                    ///
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/401/headers/WWW-Authenticate`.
+                    internal var wwwAuthenticate: Operations.AgentQuestionsStream.Output.Unauthorized.Headers.WWWAuthenticatePayload?
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    ///   - wwwAuthenticate: 클라이언트가 사용해야 하는 인증 방식입니다.
+                    internal init(
+                        cacheControl: Operations.AgentQuestionsStream.Output.Unauthorized.Headers.CacheControlPayload? = nil,
+                        wwwAuthenticate: Operations.AgentQuestionsStream.Output.Unauthorized.Headers.WWWAuthenticatePayload? = nil
+                    ) {
+                        self.cacheControl = cacheControl
+                        self.wwwAuthenticate = wwwAuthenticate
+                    }
+                }
+                /// Received HTTP response headers
+                internal var headers: Operations.AgentQuestionsStream.Output.Unauthorized.Headers
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/401/content`.
+                internal enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/401/content/application\/json`.
+                    case json(Components.Schemas.ErrorResponse)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    internal var json: Components.Schemas.ErrorResponse {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                internal var body: Operations.AgentQuestionsStream.Output.Unauthorized.Body
+                /// Creates a new `Unauthorized`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                internal init(
+                    headers: Operations.AgentQuestionsStream.Output.Unauthorized.Headers = .init(),
+                    body: Operations.AgentQuestionsStream.Output.Unauthorized.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Unauthorized
+            ///
+            /// - Remark: Generated from `#/paths//api/v1/agent/questions/stream/post(agentQuestionsStream)/responses/401`.
+            ///
+            /// HTTP response code: `401 unauthorized`.
+            case unauthorized(Operations.AgentQuestionsStream.Output.Unauthorized)
+            /// The associated value of the enum case if `self` is `.unauthorized`.
+            ///
+            /// - Throws: An error if `self` is not `.unauthorized`.
+            /// - SeeAlso: `.unauthorized`.
+            internal var unauthorized: Operations.AgentQuestionsStream.Output.Unauthorized {
+                get throws {
+                    switch self {
+                    case let .unauthorized(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "unauthorized",
+                            response: self
+                        )
+                    }
+                }
+            }
+            internal struct Code402: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/402/headers`.
+                internal struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/402/headers/Cache-Control`.
+                    internal enum CacheControlPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    ///
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/402/headers/Cache-Control`.
+                    internal var cacheControl: Operations.AgentQuestionsStream.Output.Code402.Headers.CacheControlPayload?
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    internal init(cacheControl: Operations.AgentQuestionsStream.Output.Code402.Headers.CacheControlPayload? = nil) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                internal var headers: Operations.AgentQuestionsStream.Output.Code402.Headers
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/402/content`.
+                internal enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/402/content/application\/json`.
+                    case json(Components.Schemas.ErrorResponse)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    internal var json: Components.Schemas.ErrorResponse {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                internal var body: Operations.AgentQuestionsStream.Output.Code402.Body
+                /// Creates a new `Code402`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                internal init(
+                    headers: Operations.AgentQuestionsStream.Output.Code402.Headers = .init(),
+                    body: Operations.AgentQuestionsStream.Output.Code402.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Payment Required
+            ///
+            /// - Remark: Generated from `#/paths//api/v1/agent/questions/stream/post(agentQuestionsStream)/responses/402`.
+            ///
+            /// HTTP response code: `402 code402`.
+            case code402(Operations.AgentQuestionsStream.Output.Code402)
+            /// The associated value of the enum case if `self` is `.code402`.
+            ///
+            /// - Throws: An error if `self` is not `.code402`.
+            /// - SeeAlso: `.code402`.
+            internal var code402: Operations.AgentQuestionsStream.Output.Code402 {
+                get throws {
+                    switch self {
+                    case let .code402(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "code402",
+                            response: self
+                        )
+                    }
+                }
+            }
+            internal struct NotFound: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/404/headers`.
+                internal struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/404/headers/Cache-Control`.
+                    internal enum CacheControlPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    ///
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/404/headers/Cache-Control`.
+                    internal var cacheControl: Operations.AgentQuestionsStream.Output.NotFound.Headers.CacheControlPayload?
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    internal init(cacheControl: Operations.AgentQuestionsStream.Output.NotFound.Headers.CacheControlPayload? = nil) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                internal var headers: Operations.AgentQuestionsStream.Output.NotFound.Headers
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/404/content`.
+                internal enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/404/content/application\/json`.
+                    case json(Components.Schemas.ErrorResponse)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    internal var json: Components.Schemas.ErrorResponse {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                internal var body: Operations.AgentQuestionsStream.Output.NotFound.Body
+                /// Creates a new `NotFound`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                internal init(
+                    headers: Operations.AgentQuestionsStream.Output.NotFound.Headers = .init(),
+                    body: Operations.AgentQuestionsStream.Output.NotFound.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Not Found
+            ///
+            /// - Remark: Generated from `#/paths//api/v1/agent/questions/stream/post(agentQuestionsStream)/responses/404`.
+            ///
+            /// HTTP response code: `404 notFound`.
+            case notFound(Operations.AgentQuestionsStream.Output.NotFound)
+            /// The associated value of the enum case if `self` is `.notFound`.
+            ///
+            /// - Throws: An error if `self` is not `.notFound`.
+            /// - SeeAlso: `.notFound`.
+            internal var notFound: Operations.AgentQuestionsStream.Output.NotFound {
+                get throws {
+                    switch self {
+                    case let .notFound(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "notFound",
+                            response: self
+                        )
+                    }
+                }
+            }
+            internal struct MethodNotAllowed: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/405/headers`.
+                internal struct Headers: Sendable, Hashable {
+                    /// 해당 route에서 허용되는 HTTP method 목록입니다.
+                    ///
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/405/headers/Allow`.
+                    internal var allow: Swift.String?
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/405/headers/Cache-Control`.
+                    internal enum CacheControlPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    ///
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/405/headers/Cache-Control`.
+                    internal var cacheControl: Operations.AgentQuestionsStream.Output.MethodNotAllowed.Headers.CacheControlPayload?
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - allow: 해당 route에서 허용되는 HTTP method 목록입니다.
+                    ///   - cacheControl: 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    internal init(
+                        allow: Swift.String? = nil,
+                        cacheControl: Operations.AgentQuestionsStream.Output.MethodNotAllowed.Headers.CacheControlPayload? = nil
+                    ) {
+                        self.allow = allow
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                internal var headers: Operations.AgentQuestionsStream.Output.MethodNotAllowed.Headers
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/405/content`.
+                internal enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/405/content/application\/json`.
+                    case json(Components.Schemas.ErrorResponse)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    internal var json: Components.Schemas.ErrorResponse {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                internal var body: Operations.AgentQuestionsStream.Output.MethodNotAllowed.Body
+                /// Creates a new `MethodNotAllowed`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                internal init(
+                    headers: Operations.AgentQuestionsStream.Output.MethodNotAllowed.Headers = .init(),
+                    body: Operations.AgentQuestionsStream.Output.MethodNotAllowed.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Method Not Allowed
+            ///
+            /// - Remark: Generated from `#/paths//api/v1/agent/questions/stream/post(agentQuestionsStream)/responses/405`.
+            ///
+            /// HTTP response code: `405 methodNotAllowed`.
+            case methodNotAllowed(Operations.AgentQuestionsStream.Output.MethodNotAllowed)
+            /// The associated value of the enum case if `self` is `.methodNotAllowed`.
+            ///
+            /// - Throws: An error if `self` is not `.methodNotAllowed`.
+            /// - SeeAlso: `.methodNotAllowed`.
+            internal var methodNotAllowed: Operations.AgentQuestionsStream.Output.MethodNotAllowed {
+                get throws {
+                    switch self {
+                    case let .methodNotAllowed(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "methodNotAllowed",
+                            response: self
+                        )
+                    }
+                }
+            }
+            internal struct Conflict: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/409/headers`.
+                internal struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/409/headers/Cache-Control`.
+                    internal enum CacheControlPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    ///
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/409/headers/Cache-Control`.
+                    internal var cacheControl: Operations.AgentQuestionsStream.Output.Conflict.Headers.CacheControlPayload?
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    internal init(cacheControl: Operations.AgentQuestionsStream.Output.Conflict.Headers.CacheControlPayload? = nil) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                internal var headers: Operations.AgentQuestionsStream.Output.Conflict.Headers
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/409/content`.
+                internal enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/409/content/application\/json`.
+                    case json(Components.Schemas.ErrorResponse)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    internal var json: Components.Schemas.ErrorResponse {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                internal var body: Operations.AgentQuestionsStream.Output.Conflict.Body
+                /// Creates a new `Conflict`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                internal init(
+                    headers: Operations.AgentQuestionsStream.Output.Conflict.Headers = .init(),
+                    body: Operations.AgentQuestionsStream.Output.Conflict.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Conflict
+            ///
+            /// - Remark: Generated from `#/paths//api/v1/agent/questions/stream/post(agentQuestionsStream)/responses/409`.
+            ///
+            /// HTTP response code: `409 conflict`.
+            case conflict(Operations.AgentQuestionsStream.Output.Conflict)
+            /// The associated value of the enum case if `self` is `.conflict`.
+            ///
+            /// - Throws: An error if `self` is not `.conflict`.
+            /// - SeeAlso: `.conflict`.
+            internal var conflict: Operations.AgentQuestionsStream.Output.Conflict {
+                get throws {
+                    switch self {
+                    case let .conflict(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "conflict",
+                            response: self
+                        )
+                    }
+                }
+            }
+            internal struct UnprocessableContent: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/422/headers`.
+                internal struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/422/headers/Cache-Control`.
+                    internal enum CacheControlPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    ///
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/422/headers/Cache-Control`.
+                    internal var cacheControl: Operations.AgentQuestionsStream.Output.UnprocessableContent.Headers.CacheControlPayload?
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    internal init(cacheControl: Operations.AgentQuestionsStream.Output.UnprocessableContent.Headers.CacheControlPayload? = nil) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                internal var headers: Operations.AgentQuestionsStream.Output.UnprocessableContent.Headers
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/422/content`.
+                internal enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/422/content/application\/json`.
+                    case json(Components.Schemas.ErrorResponse)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    internal var json: Components.Schemas.ErrorResponse {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                internal var body: Operations.AgentQuestionsStream.Output.UnprocessableContent.Body
+                /// Creates a new `UnprocessableContent`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                internal init(
+                    headers: Operations.AgentQuestionsStream.Output.UnprocessableContent.Headers = .init(),
+                    body: Operations.AgentQuestionsStream.Output.UnprocessableContent.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Unprocessable Content
+            ///
+            /// - Remark: Generated from `#/paths//api/v1/agent/questions/stream/post(agentQuestionsStream)/responses/422`.
+            ///
+            /// HTTP response code: `422 unprocessableContent`.
+            case unprocessableContent(Operations.AgentQuestionsStream.Output.UnprocessableContent)
+            /// The associated value of the enum case if `self` is `.unprocessableContent`.
+            ///
+            /// - Throws: An error if `self` is not `.unprocessableContent`.
+            /// - SeeAlso: `.unprocessableContent`.
+            internal var unprocessableContent: Operations.AgentQuestionsStream.Output.UnprocessableContent {
+                get throws {
+                    switch self {
+                    case let .unprocessableContent(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "unprocessableContent",
+                            response: self
+                        )
+                    }
+                }
+            }
+            internal struct InternalServerError: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/500/headers`.
+                internal struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/500/headers/Cache-Control`.
+                    internal enum CacheControlPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    ///
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/500/headers/Cache-Control`.
+                    internal var cacheControl: Operations.AgentQuestionsStream.Output.InternalServerError.Headers.CacheControlPayload?
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    internal init(cacheControl: Operations.AgentQuestionsStream.Output.InternalServerError.Headers.CacheControlPayload? = nil) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                internal var headers: Operations.AgentQuestionsStream.Output.InternalServerError.Headers
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/500/content`.
+                internal enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/500/content/application\/json`.
+                    case json(Components.Schemas.ErrorResponse)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    internal var json: Components.Schemas.ErrorResponse {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                internal var body: Operations.AgentQuestionsStream.Output.InternalServerError.Body
+                /// Creates a new `InternalServerError`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                internal init(
+                    headers: Operations.AgentQuestionsStream.Output.InternalServerError.Headers = .init(),
+                    body: Operations.AgentQuestionsStream.Output.InternalServerError.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Internal Server Error
+            ///
+            /// - Remark: Generated from `#/paths//api/v1/agent/questions/stream/post(agentQuestionsStream)/responses/500`.
+            ///
+            /// HTTP response code: `500 internalServerError`.
+            case internalServerError(Operations.AgentQuestionsStream.Output.InternalServerError)
+            /// The associated value of the enum case if `self` is `.internalServerError`.
+            ///
+            /// - Throws: An error if `self` is not `.internalServerError`.
+            /// - SeeAlso: `.internalServerError`.
+            internal var internalServerError: Operations.AgentQuestionsStream.Output.InternalServerError {
+                get throws {
+                    switch self {
+                    case let .internalServerError(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "internalServerError",
+                            response: self
+                        )
+                    }
+                }
+            }
+            internal struct ServiceUnavailable: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/503/headers`.
+                internal struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/503/headers/Cache-Control`.
+                    internal enum CacheControlPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    ///
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/503/headers/Cache-Control`.
+                    internal var cacheControl: Operations.AgentQuestionsStream.Output.ServiceUnavailable.Headers.CacheControlPayload?
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    internal init(cacheControl: Operations.AgentQuestionsStream.Output.ServiceUnavailable.Headers.CacheControlPayload? = nil) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                internal var headers: Operations.AgentQuestionsStream.Output.ServiceUnavailable.Headers
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/503/content`.
+                internal enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/stream/POST/responses/503/content/application\/json`.
+                    case json(Components.Schemas.ErrorResponse)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    internal var json: Components.Schemas.ErrorResponse {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                internal var body: Operations.AgentQuestionsStream.Output.ServiceUnavailable.Body
+                /// Creates a new `ServiceUnavailable`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                internal init(
+                    headers: Operations.AgentQuestionsStream.Output.ServiceUnavailable.Headers = .init(),
+                    body: Operations.AgentQuestionsStream.Output.ServiceUnavailable.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Service Unavailable
+            ///
+            /// - Remark: Generated from `#/paths//api/v1/agent/questions/stream/post(agentQuestionsStream)/responses/503`.
+            ///
+            /// HTTP response code: `503 serviceUnavailable`.
+            case serviceUnavailable(Operations.AgentQuestionsStream.Output.ServiceUnavailable)
+            /// The associated value of the enum case if `self` is `.serviceUnavailable`.
+            ///
+            /// - Throws: An error if `self` is not `.serviceUnavailable`.
+            /// - SeeAlso: `.serviceUnavailable`.
+            internal var serviceUnavailable: Operations.AgentQuestionsStream.Output.ServiceUnavailable {
+                get throws {
+                    switch self {
+                    case let .serviceUnavailable(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "serviceUnavailable",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        internal enum AcceptableContentType: AcceptableProtocol {
+            case textEventStream
+            case json
+            case other(Swift.String)
+            internal init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "text/event-stream":
+                    self = .textEventStream
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            internal var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .textEventStream:
+                    return "text/event-stream"
+                case .json:
+                    return "application/json"
+                }
+            }
+            internal static var allCases: [Self] {
+                [
+                    .textEventStream,
+                    .json
+                ]
+            }
+        }
+    }
+    /// 답변 중단
+    ///
+    /// 답변을 만드는 중인 질문의 답변 만들기를 멈추고, 중단 처리가 끝난 뒤 응답합니다. 요청 본문은 없습니다. 모델이 낸 문장(조회를 불렀으면 마지막 조회 뒤의 문장)이 있으면 `stopped`가 true인 답변으로 저장해 200으로 반환하고, 없으면 질문을 저장하지 않고 204를 반환합니다. 정해진 대기 시간 안에 중단 처리가 끝나지 않으면 질문을 저장하지 않고 204를 반환합니다. 이미 답변이 저장된 질문은 그 답변을 바꾸지 않고 200으로 반환합니다. 없는 질문과 다른 계정의 질문은 204입니다. 질문 받기를 끈 설정과 사용량 정책의 영향을 받지 않습니다. 스트림이 열려 있으면 같은 결과가 `done` 또는 `cancelled` 이벤트로도 옵니다.
+    ///
+    /// - Remark: HTTP `POST /api/v1/agent/questions/{question_id}/stop`.
+    /// - Remark: Generated from `#/paths//api/v1/agent/questions/{question_id}/stop/post(agentQuestionStop)`.
+    internal enum AgentQuestionStop {
+        internal static let id: Swift.String = "agentQuestionStop"
+        internal struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/path`.
+            internal struct Path: Sendable, Hashable {
+                /// 클라이언트가 만든 질문 식별자입니다.
+                ///
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/path/question_id`.
+                internal var questionId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - questionId: 클라이언트가 만든 질문 식별자입니다.
+                internal init(questionId: Swift.String) {
+                    self.questionId = questionId
+                }
+            }
+            internal var path: Operations.AgentQuestionStop.Input.Path
+            /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/header`.
+            internal struct Headers: Sendable, Hashable {
+                internal var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AgentQuestionStop.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                internal init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AgentQuestionStop.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            internal var headers: Operations.AgentQuestionStop.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            internal init(
+                path: Operations.AgentQuestionStop.Input.Path,
+                headers: Operations.AgentQuestionStop.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        internal enum Output: Sendable, Hashable {
+            internal struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/200/headers`.
+                internal struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/200/headers/Cache-Control`.
+                    internal enum CacheControlPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    ///
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/200/headers/Cache-Control`.
+                    internal var cacheControl: Operations.AgentQuestionStop.Output.Ok.Headers.CacheControlPayload?
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    internal init(cacheControl: Operations.AgentQuestionStop.Output.Ok.Headers.CacheControlPayload? = nil) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                internal var headers: Operations.AgentQuestionStop.Output.Ok.Headers
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/200/content`.
+                internal enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.QuestionResponse)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    internal var json: Components.Schemas.QuestionResponse {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                internal var body: Operations.AgentQuestionStop.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                internal init(
+                    headers: Operations.AgentQuestionStop.Output.Ok.Headers = .init(),
+                    body: Operations.AgentQuestionStop.Output.Ok.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// 저장된 질문과 답변입니다.
+            ///
+            /// - Remark: Generated from `#/paths//api/v1/agent/questions/{question_id}/stop/post(agentQuestionStop)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.AgentQuestionStop.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            internal var ok: Operations.AgentQuestionStop.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            internal struct NoContent: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/204/headers`.
+                internal struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/204/headers/Cache-Control`.
+                    internal enum CacheControlPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    ///
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/204/headers/Cache-Control`.
+                    internal var cacheControl: Operations.AgentQuestionStop.Output.NoContent.Headers.CacheControlPayload?
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    internal init(cacheControl: Operations.AgentQuestionStop.Output.NoContent.Headers.CacheControlPayload? = nil) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                internal var headers: Operations.AgentQuestionStop.Output.NoContent.Headers
+                /// Creates a new `NoContent`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                internal init(headers: Operations.AgentQuestionStop.Output.NoContent.Headers = .init()) {
+                    self.headers = headers
+                }
+            }
+            /// 저장된 답변이 없습니다. 본문은 없습니다.
+            ///
+            /// - Remark: Generated from `#/paths//api/v1/agent/questions/{question_id}/stop/post(agentQuestionStop)/responses/204`.
+            ///
+            /// HTTP response code: `204 noContent`.
+            case noContent(Operations.AgentQuestionStop.Output.NoContent)
+            /// The associated value of the enum case if `self` is `.noContent`.
+            ///
+            /// - Throws: An error if `self` is not `.noContent`.
+            /// - SeeAlso: `.noContent`.
+            internal var noContent: Operations.AgentQuestionStop.Output.NoContent {
+                get throws {
+                    switch self {
+                    case let .noContent(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "noContent",
+                            response: self
+                        )
+                    }
+                }
+            }
+            internal struct Unauthorized: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/401/headers`.
+                internal struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/401/headers/Cache-Control`.
+                    internal enum CacheControlPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    ///
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/401/headers/Cache-Control`.
+                    internal var cacheControl: Operations.AgentQuestionStop.Output.Unauthorized.Headers.CacheControlPayload?
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/401/headers/WWW-Authenticate`.
+                    internal enum WWWAuthenticatePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case bearer = "Bearer"
+                    }
+                    /// 클라이언트가 사용해야 하는 인증 방식입니다.
+                    ///
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/401/headers/WWW-Authenticate`.
+                    internal var wwwAuthenticate: Operations.AgentQuestionStop.Output.Unauthorized.Headers.WWWAuthenticatePayload?
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    ///   - wwwAuthenticate: 클라이언트가 사용해야 하는 인증 방식입니다.
+                    internal init(
+                        cacheControl: Operations.AgentQuestionStop.Output.Unauthorized.Headers.CacheControlPayload? = nil,
+                        wwwAuthenticate: Operations.AgentQuestionStop.Output.Unauthorized.Headers.WWWAuthenticatePayload? = nil
+                    ) {
+                        self.cacheControl = cacheControl
+                        self.wwwAuthenticate = wwwAuthenticate
+                    }
+                }
+                /// Received HTTP response headers
+                internal var headers: Operations.AgentQuestionStop.Output.Unauthorized.Headers
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/401/content`.
+                internal enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/401/content/application\/json`.
+                    case json(Components.Schemas.ErrorResponse)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    internal var json: Components.Schemas.ErrorResponse {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                internal var body: Operations.AgentQuestionStop.Output.Unauthorized.Body
+                /// Creates a new `Unauthorized`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                internal init(
+                    headers: Operations.AgentQuestionStop.Output.Unauthorized.Headers = .init(),
+                    body: Operations.AgentQuestionStop.Output.Unauthorized.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Unauthorized
+            ///
+            /// - Remark: Generated from `#/paths//api/v1/agent/questions/{question_id}/stop/post(agentQuestionStop)/responses/401`.
+            ///
+            /// HTTP response code: `401 unauthorized`.
+            case unauthorized(Operations.AgentQuestionStop.Output.Unauthorized)
+            /// The associated value of the enum case if `self` is `.unauthorized`.
+            ///
+            /// - Throws: An error if `self` is not `.unauthorized`.
+            /// - SeeAlso: `.unauthorized`.
+            internal var unauthorized: Operations.AgentQuestionStop.Output.Unauthorized {
+                get throws {
+                    switch self {
+                    case let .unauthorized(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "unauthorized",
+                            response: self
+                        )
+                    }
+                }
+            }
+            internal struct NotFound: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/404/headers`.
+                internal struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/404/headers/Cache-Control`.
+                    internal enum CacheControlPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    ///
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/404/headers/Cache-Control`.
+                    internal var cacheControl: Operations.AgentQuestionStop.Output.NotFound.Headers.CacheControlPayload?
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    internal init(cacheControl: Operations.AgentQuestionStop.Output.NotFound.Headers.CacheControlPayload? = nil) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                internal var headers: Operations.AgentQuestionStop.Output.NotFound.Headers
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/404/content`.
+                internal enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/404/content/application\/json`.
+                    case json(Components.Schemas.ErrorResponse)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    internal var json: Components.Schemas.ErrorResponse {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                internal var body: Operations.AgentQuestionStop.Output.NotFound.Body
+                /// Creates a new `NotFound`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                internal init(
+                    headers: Operations.AgentQuestionStop.Output.NotFound.Headers = .init(),
+                    body: Operations.AgentQuestionStop.Output.NotFound.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Not Found
+            ///
+            /// - Remark: Generated from `#/paths//api/v1/agent/questions/{question_id}/stop/post(agentQuestionStop)/responses/404`.
+            ///
+            /// HTTP response code: `404 notFound`.
+            case notFound(Operations.AgentQuestionStop.Output.NotFound)
+            /// The associated value of the enum case if `self` is `.notFound`.
+            ///
+            /// - Throws: An error if `self` is not `.notFound`.
+            /// - SeeAlso: `.notFound`.
+            internal var notFound: Operations.AgentQuestionStop.Output.NotFound {
+                get throws {
+                    switch self {
+                    case let .notFound(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "notFound",
+                            response: self
+                        )
+                    }
+                }
+            }
+            internal struct MethodNotAllowed: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/405/headers`.
+                internal struct Headers: Sendable, Hashable {
+                    /// 해당 route에서 허용되는 HTTP method 목록입니다.
+                    ///
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/405/headers/Allow`.
+                    internal var allow: Swift.String?
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/405/headers/Cache-Control`.
+                    internal enum CacheControlPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    ///
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/405/headers/Cache-Control`.
+                    internal var cacheControl: Operations.AgentQuestionStop.Output.MethodNotAllowed.Headers.CacheControlPayload?
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - allow: 해당 route에서 허용되는 HTTP method 목록입니다.
+                    ///   - cacheControl: 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    internal init(
+                        allow: Swift.String? = nil,
+                        cacheControl: Operations.AgentQuestionStop.Output.MethodNotAllowed.Headers.CacheControlPayload? = nil
+                    ) {
+                        self.allow = allow
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                internal var headers: Operations.AgentQuestionStop.Output.MethodNotAllowed.Headers
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/405/content`.
+                internal enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/405/content/application\/json`.
+                    case json(Components.Schemas.ErrorResponse)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    internal var json: Components.Schemas.ErrorResponse {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                internal var body: Operations.AgentQuestionStop.Output.MethodNotAllowed.Body
+                /// Creates a new `MethodNotAllowed`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                internal init(
+                    headers: Operations.AgentQuestionStop.Output.MethodNotAllowed.Headers = .init(),
+                    body: Operations.AgentQuestionStop.Output.MethodNotAllowed.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Method Not Allowed
+            ///
+            /// - Remark: Generated from `#/paths//api/v1/agent/questions/{question_id}/stop/post(agentQuestionStop)/responses/405`.
+            ///
+            /// HTTP response code: `405 methodNotAllowed`.
+            case methodNotAllowed(Operations.AgentQuestionStop.Output.MethodNotAllowed)
+            /// The associated value of the enum case if `self` is `.methodNotAllowed`.
+            ///
+            /// - Throws: An error if `self` is not `.methodNotAllowed`.
+            /// - SeeAlso: `.methodNotAllowed`.
+            internal var methodNotAllowed: Operations.AgentQuestionStop.Output.MethodNotAllowed {
+                get throws {
+                    switch self {
+                    case let .methodNotAllowed(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "methodNotAllowed",
+                            response: self
+                        )
+                    }
+                }
+            }
+            internal struct UnprocessableContent: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/422/headers`.
+                internal struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/422/headers/Cache-Control`.
+                    internal enum CacheControlPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    ///
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/422/headers/Cache-Control`.
+                    internal var cacheControl: Operations.AgentQuestionStop.Output.UnprocessableContent.Headers.CacheControlPayload?
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    internal init(cacheControl: Operations.AgentQuestionStop.Output.UnprocessableContent.Headers.CacheControlPayload? = nil) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                internal var headers: Operations.AgentQuestionStop.Output.UnprocessableContent.Headers
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/422/content`.
+                internal enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/422/content/application\/json`.
+                    case json(Components.Schemas.ErrorResponse)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    internal var json: Components.Schemas.ErrorResponse {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                internal var body: Operations.AgentQuestionStop.Output.UnprocessableContent.Body
+                /// Creates a new `UnprocessableContent`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                internal init(
+                    headers: Operations.AgentQuestionStop.Output.UnprocessableContent.Headers = .init(),
+                    body: Operations.AgentQuestionStop.Output.UnprocessableContent.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Unprocessable Content
+            ///
+            /// - Remark: Generated from `#/paths//api/v1/agent/questions/{question_id}/stop/post(agentQuestionStop)/responses/422`.
+            ///
+            /// HTTP response code: `422 unprocessableContent`.
+            case unprocessableContent(Operations.AgentQuestionStop.Output.UnprocessableContent)
+            /// The associated value of the enum case if `self` is `.unprocessableContent`.
+            ///
+            /// - Throws: An error if `self` is not `.unprocessableContent`.
+            /// - SeeAlso: `.unprocessableContent`.
+            internal var unprocessableContent: Operations.AgentQuestionStop.Output.UnprocessableContent {
+                get throws {
+                    switch self {
+                    case let .unprocessableContent(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "unprocessableContent",
+                            response: self
+                        )
+                    }
+                }
+            }
+            internal struct InternalServerError: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/500/headers`.
+                internal struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/500/headers/Cache-Control`.
+                    internal enum CacheControlPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    ///
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/500/headers/Cache-Control`.
+                    internal var cacheControl: Operations.AgentQuestionStop.Output.InternalServerError.Headers.CacheControlPayload?
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: 응답을 저장하지 않도록 no-store로 설정됩니다.
+                    internal init(cacheControl: Operations.AgentQuestionStop.Output.InternalServerError.Headers.CacheControlPayload? = nil) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                internal var headers: Operations.AgentQuestionStop.Output.InternalServerError.Headers
+                /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/500/content`.
+                internal enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/v1/agent/questions/{question_id}/stop/POST/responses/500/content/application\/json`.
+                    case json(Components.Schemas.ErrorResponse)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    internal var json: Components.Schemas.ErrorResponse {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                internal var body: Operations.AgentQuestionStop.Output.InternalServerError.Body
+                /// Creates a new `InternalServerError`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                internal init(
+                    headers: Operations.AgentQuestionStop.Output.InternalServerError.Headers = .init(),
+                    body: Operations.AgentQuestionStop.Output.InternalServerError.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Internal Server Error
+            ///
+            /// - Remark: Generated from `#/paths//api/v1/agent/questions/{question_id}/stop/post(agentQuestionStop)/responses/500`.
+            ///
+            /// HTTP response code: `500 internalServerError`.
+            case internalServerError(Operations.AgentQuestionStop.Output.InternalServerError)
+            /// The associated value of the enum case if `self` is `.internalServerError`.
+            ///
+            /// - Throws: An error if `self` is not `.internalServerError`.
+            /// - SeeAlso: `.internalServerError`.
+            internal var internalServerError: Operations.AgentQuestionStop.Output.InternalServerError {
+                get throws {
+                    switch self {
+                    case let .internalServerError(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "internalServerError",
                             response: self
                         )
                     }

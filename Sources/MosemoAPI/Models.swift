@@ -185,15 +185,43 @@ public struct AgentQuestion: Equatable, Sendable, Identifiable {
     public let askedAt: Date
     public let answerText: String
     public let evidence: [AgentEvidence]
+    /// The answer ended by an answer stop; `answerText` is what the model wrote until then.
+    public let stopped: Bool
 
     public init(id: UUID, conversationID: UUID, text: String, askedAt: Date, answerText: String,
-                evidence: [AgentEvidence] = []) {
+                evidence: [AgentEvidence] = [], stopped: Bool = false) {
         self.id = id
         self.conversationID = conversationID
         self.text = text
         self.askedAt = askedAt
         self.answerText = answerText
         self.evidence = evidence
+        self.stopped = stopped
+    }
+}
+
+/// One event of a streamed question, decoded from the SSE `event` name and its `data`.
+public enum AgentQuestionEvent: Equatable, Sendable {
+    /// `accepted`: the server took a new question.
+    case accepted(id: UUID, conversationID: UUID, askedAt: Date)
+    /// `evidence`: one finished lookup, of a kind this client knows.
+    case evidence(AgentEvidence)
+    /// `text`: a piece to append to the answer text received so far.
+    case text(String)
+    /// `textRollback`: drop all `text` received so far for this question.
+    case textRollback
+    /// `done`: the stored question and answer. Ends the stream.
+    case done(AgentQuestion)
+    /// `cancelled`: stopped before any answer text; nothing was stored. Ends the stream.
+    case cancelled(id: UUID)
+    /// `error`: no answer could be made; nothing was stored. Ends the stream.
+    case error(MosemoAPIError)
+
+    public var isTerminal: Bool {
+        switch self {
+        case .done, .cancelled, .error: true
+        case .accepted, .evidence, .text, .textRollback: false
+        }
     }
 }
 
@@ -228,6 +256,15 @@ public struct AgentConversation: Equatable, Sendable, Identifiable {
 public protocol ActivityAgentServing: Sendable {
     /// Sends `conversationID` as an explicit JSON null for a new conversation.
     func askAgentQuestion(id: UUID, conversationID: UUID?, text: String) async throws -> AgentQuestion
+    /// Sends a question to the streaming endpoint, with `conversationID` as an explicit JSON null for a new conversation.
+    ///
+    /// Failures before the stream opens (timeout, network error, an error response) are thrown by this call.
+    /// Once open, the events arrive in server order and the sequence finishes after `done`, `cancelled` or `error`.
+    /// If the stream ends or breaks before one of those, iterating throws `MosemoAPIError.agentStreamInterrupted`.
+    func streamAgentQuestion(id: UUID, conversationID: UUID?, text: String) async throws
+        -> AsyncThrowingStream<AgentQuestionEvent, any Error>
+    /// Stops making the answer. Returns the stored question and answer, or nil when nothing was stored (204).
+    func stopAgentQuestion(id: UUID) async throws -> AgentQuestion?
     func listAgentConversations() async throws -> [AgentConversationSummary]
     func agentConversation(id: UUID) async throws -> AgentConversation
     func deleteAgentConversation(id: UUID) async throws
