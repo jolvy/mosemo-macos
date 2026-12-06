@@ -814,6 +814,57 @@ final class ActivityChatViewTests: XCTestCase {
         await waitUntil { model.conversation.pending == nil }
         XCTAssertEqual(model.draft, "다시")
         XCTAssertFalse(model.conversation.isAwaitingAnswer)
+
+        // A new conversation's first question ended by `cancelled`, with a stop 204 coming afterwards.
+        let fresh = FakeAgentServer()
+        await fresh.respond([.manual])
+        await fresh.holdStops()
+        let freshModel = makeModel(fresh)
+        await startManualStream(fresh, freshModel, "새 질문")
+        await accept(fresh)
+        await waitUntil { freshModel.conversation.pending?.isStoppable == true }
+        freshModel.stop()
+        await waitUntil { await fresh.heldStops == 1 }
+        let freshAsk = await fresh.asks.last!
+        await fresh.emit(.cancelled(id: freshAsk.id))
+        await waitUntil { freshModel.conversation.pending == nil }
+        XCTAssertTrue(freshModel.conversation.isUnstarted)
+        XCTAssertEqual(freshModel.conversation.title, "새 대화")
+        XCTAssertEqual(freshModel.draft, "새 질문")
+        await fresh.releaseStop()
+        await settle()
+        XCTAssertTrue(freshModel.conversation.isUnstarted)
+        XCTAssertEqual(freshModel.conversations.count, 1)
+        XCTAssertEqual(freshModel.draft, "새 질문")
+    }
+
+    func testRunningOutOfRetriesWhileStoppingLeavesTheEndToTheStopResponse() async {
+        for stopResult in [FakeAgentServer.StopResult.answer(stopped: true), .failure(MosemoAPIError.networkUnavailable)] {
+            let server = FakeAgentServer()
+            let broken = FakeAgentServer.Response.events([], interrupted: true)
+            await server.respond([broken, broken, broken, .manual])
+            await server.stopResponses([stopResult])
+            await server.holdStops()
+            let model = makeModel(server)
+            await startManualStream(server, model)
+            await accept(server)
+            await waitUntil { model.conversation.pending?.isStoppable == true }
+            model.stop()
+            await waitUntil { await server.heldStops == 1 }
+            await server.interrupt()
+            await waitUntil { model.conversation.pending?.heldResend == .exhausted }
+            XCTAssertTrue(model.conversation.isAwaitingAnswer)
+
+            await server.releaseStop()
+            if case .answer = stopResult {
+                await waitUntil { model.conversation.pending == nil }
+                XCTAssertEqual(model.conversation.questions.map(\.stopped), [true])
+            } else {
+                await waitUntil { model.conversation.pending?.state == .failed(connectionFailure) }
+            }
+            let asks = await server.asks
+            XCTAssertEqual(asks.count, 4)
+        }
     }
 
     // #67 AC-10
@@ -834,7 +885,7 @@ final class ActivityChatViewTests: XCTestCase {
         model.stop()
         await waitUntil { await server.heldStops == 1 }
         await gate.open()
-        await waitUntil { model.conversation.pending?.heldRetries != nil }
+        await waitUntil { model.conversation.pending?.heldResend != nil }
         var asks = await server.asks
         XCTAssertEqual(asks.count, 1)
 

@@ -42,12 +42,19 @@ struct ChatPendingQuestion: Equatable {
     var canStop = false
     var isStopping = false
     var stopFailed = false
-    /// Retry counts of an automatic resend held back by a stop request; it resumes if the stop fails.
-    var heldRetries: Retries?
+    /// An automatic resend held back by a stop request; it resumes if the stop fails.
+    var heldResend: HeldResend?
 
     struct Retries: Equatable {
         var connection = 0
         var busy = 0
+    }
+
+    enum HeldResend: Equatable {
+        /// The next resend, with the retries used so far. The 2-second wait has passed.
+        case resend(Retries)
+        /// No retries were left; the question fails unless the stop response ends it.
+        case exhausted
     }
 
     var isStoppable: Bool { state == .sending && canStop && !isStopping }
@@ -281,7 +288,7 @@ final class ActivityChatViewModel: ObservableObject {
         pending.canStop = false
         pending.isStopping = false
         pending.stopFailed = false
-        pending.heldRetries = nil
+        pending.heldResend = nil
         conversations[index].pending = pending
         notice = nil
         deliver(in: conversations[index].id)
@@ -313,6 +320,12 @@ final class ActivityChatViewModel: ObservableObject {
         var retries = start
         while !Task.isCancelled {
             guard let pending = current(localID, attempt) else { return }
+            // A stop request is waiting for its response: no resend goes out until it fails.
+            if pending.isStopping {
+                hold(.resend(retries), localID: localID)
+                return
+            }
+            var exhausted = false
             do {
                 let events = try await service.streamAgentQuestion(
                     id: pending.id, conversationID: pending.conversationID, text: pending.text)
@@ -322,15 +335,15 @@ final class ActivityChatViewModel: ObservableObject {
                 }
                 throw MosemoAPIError.agentStreamInterrupted
             } catch MosemoAPIError.timedOut, MosemoAPIError.networkUnavailable, MosemoAPIError.agentStreamInterrupted {
-                guard retries.connection < 3 else { break }
-                retries.connection += 1
+                exhausted = retries.connection >= 3
+                if !exhausted { retries.connection += 1 }
             } catch MosemoAPIError.agentConversationBusy {
-                guard retries.busy < 50 else { break }
+                exhausted = retries.busy >= 50
                 // Only a resend can be busy with this very question.
                 if retries != .init(), let index = index(of: localID), current(localID, attempt) != nil {
                     conversations[index].pending?.canStop = true
                 }
-                retries.busy += 1
+                if !exhausted { retries.busy += 1 }
             } catch is CancellationError {
                 return
             } catch {
@@ -338,9 +351,15 @@ final class ActivityChatViewModel: ObservableObject {
                 await failed(error, localID: localID)
                 return
             }
-            if holdForStop(localID, attempt, retries) { return }
+            if exhausted {
+                // Giving up is not an end result; a waiting stop response still decides the question.
+                if current(localID, attempt)?.isStopping == true {
+                    hold(.exhausted, localID: localID)
+                    return
+                }
+                break
+            }
             await sleep(.seconds(2))
-            if holdForStop(localID, attempt, retries) { return }
         }
         guard !Task.isCancelled, current(localID, attempt) != nil else { return }
         await failed(MosemoAPIError.timedOut, localID: localID)
@@ -391,12 +410,10 @@ final class ActivityChatViewModel: ObservableObject {
         return pending
     }
 
-    /// Keeps an automatic resend from going out while a stop request waits for its response.
-    private func holdForStop(_ localID: UUID, _ attempt: UUID, _ retries: ChatPendingQuestion.Retries) -> Bool {
-        guard current(localID, attempt)?.isStopping == true, let index = index(of: localID) else { return false }
-        conversations[index].pending?.heldRetries = retries
+    private func hold(_ resend: ChatPendingQuestion.HeldResend, localID: UUID) {
+        guard let index = index(of: localID) else { return }
+        conversations[index].pending?.heldResend = resend
         tasks[localID] = nil
-        return true
     }
 
     private func stopAnswered(_ stored: AgentQuestion?, localID: UUID, attempt: UUID) async {
@@ -410,14 +427,19 @@ final class ActivityChatViewModel: ObservableObject {
         }
     }
 
-    private func stopFailed(_ error: Error, localID: UUID, attempt: UUID) {
+    private func stopFailed(_ error: Error, localID: UUID, attempt: UUID) async {
         if handleAuthentication(error) { return }
         guard current(localID, attempt) != nil, let index = index(of: localID) else { return }
         conversations[index].pending?.isStopping = false
         conversations[index].pending?.stopFailed = true
-        if let retries = conversations[index].pending?.heldRetries {
-            conversations[index].pending?.heldRetries = nil
+        switch conversations[index].pending?.heldResend {
+        case .resend(let retries)?:
+            conversations[index].pending?.heldResend = nil
             deliver(in: localID, retries: retries)
+        case .exhausted?:
+            await failed(MosemoAPIError.timedOut, localID: localID)
+        case nil:
+            break
         }
     }
 
@@ -497,7 +519,7 @@ final class ActivityChatViewModel: ObservableObject {
         conversations[index].pending?.canStop = false
         conversations[index].pending?.isStopping = false
         conversations[index].pending?.stopFailed = false
-        conversations[index].pending?.heldRetries = nil
+        conversations[index].pending?.heldResend = nil
     }
 
     // MARK: Helpers
