@@ -254,8 +254,6 @@ public struct AgentConversation: Equatable, Sendable, Identifiable {
 }
 
 public protocol ActivityAgentServing: Sendable {
-    /// Sends `conversationID` as an explicit JSON null for a new conversation.
-    func askAgentQuestion(id: UUID, conversationID: UUID?, text: String) async throws -> AgentQuestion
     /// Sends a question to the streaming endpoint, with `conversationID` as an explicit JSON null for a new conversation.
     ///
     /// Failures before the stream opens (timeout, network error, an error response) are thrown by this call.

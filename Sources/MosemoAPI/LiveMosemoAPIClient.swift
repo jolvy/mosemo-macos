@@ -867,30 +867,6 @@ extension LiveMosemoAPIClient: FocusSessionServing {
 }
 
 extension LiveMosemoAPIClient: ActivityAgentServing {
-    public func askAgentQuestion(id: UUID, conversationID: UUID?, text: String) async throws -> AgentQuestion {
-        let conversation: OpenAPIValueContainer = if let conversationID {
-            .init(stringLiteral: conversationID.uuidString.lowercased())
-        } else {
-            nil
-        }
-        do {
-            let output = try await agentQuestionClient.agentQuestionsAsk(body: .json(.init(
-                conversationId: conversation, id: id.uuidString.lowercased(), text: text)))
-            switch output {
-            case .ok(let response): return try Self.agentQuestion(response.body.json)
-            case .unauthorized: throw MosemoAPIError.authenticationRequired
-            case .code402(let response): throw Self.agentError(try? response.body.json.error.status, statusCode: 402)
-            case .notFound(let response): throw Self.agentError(try? response.body.json.error.status, statusCode: 404)
-            case .conflict(let response): throw Self.agentError(try? response.body.json.error.status, statusCode: 409)
-            case .unprocessableContent: throw MosemoAPIError.validationFailed
-            case .serviceUnavailable(let response): throw Self.agentError(try? response.body.json.error.status, statusCode: 503)
-            case .methodNotAllowed: throw Self.error(forHTTPStatus: 405)
-            case .internalServerError: throw Self.error(forHTTPStatus: 500)
-            case .undocumented(let code, _): throw Self.error(forHTTPStatus: code)
-            }
-        } catch { throw await mappedAgentError(error) }
-    }
-
     public func streamAgentQuestion(id: UUID, conversationID: UUID?, text: String) async throws
         -> AsyncThrowingStream<AgentQuestionEvent, any Error> {
         let conversation: OpenAPIValueContainer = if let conversationID {

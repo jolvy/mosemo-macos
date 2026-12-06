@@ -507,9 +507,6 @@ private struct PermissionOnboardingStep: View {
 
 /// Used where no API client exists (UI previews); every question reports that no answer can be made.
 private struct UnavailableActivityAgent: ActivityAgentServing {
-    func askAgentQuestion(id: UUID, conversationID: UUID?, text: String) async throws -> AgentQuestion {
-        throw MosemoAPIError.agentAnswerUnavailable
-    }
     func streamAgentQuestion(id: UUID, conversationID: UUID?, text: String) async throws
         -> AsyncThrowingStream<AgentQuestionEvent, any Error> {
         throw MosemoAPIError.agentAnswerUnavailable

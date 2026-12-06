@@ -143,7 +143,6 @@ jq -e '
         | index("originalByteLength") == null) and
     (.components.schemas.CapturedText.properties.originalByteLength.anyOf
         | map(.type) | sort == ["integer", "null"]) and
-    (.paths["/api/v1/agent/questions"].post.operationId == "agentQuestionsAsk") and
     (.paths["/api/v1/agent/questions/stream"].post.operationId == "agentQuestionsStream") and
     (.paths["/api/v1/agent/questions/stream"].post.responses["200"].content["text/event-stream"] != null) and
     (.paths["/api/v1/agent/questions/{question_id}/stop"].post.operationId == "agentQuestionStop") and

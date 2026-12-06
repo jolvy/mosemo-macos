@@ -549,6 +549,462 @@ final class ActivityChatViewTests: XCTestCase {
         }
     }
 
+    // MARK: - Streaming and stop (Issue #71)
+
+    private func startManualStream(_ server: FakeAgentServer, _ model: ActivityChatViewModel, _ text: String = "질문",
+                                   streams: Int = 1) async {
+        model.send(text)
+        await waitUntil { await server.openStreams == streams }
+    }
+
+    private func accept(_ server: FakeAgentServer) async {
+        let ask = await server.asks.last!
+        await server.emit(.accepted(id: ask.id, conversationID: UUID(), askedAt: Date()))
+    }
+
+    /// Gives late events and responses a chance to arrive before checking they changed nothing.
+    private func settle() async {
+        try? await Task.sleep(for: .milliseconds(30))
+    }
+
+    private var usage: AgentEvidence {
+        .usage(UsageEvidence(period: .init(from: "2026-11-30", to: "2026-11-30"), apps: [], targets: [], unknownAppUs: 0,
+                             opaqueUs: 0, observedUs: 0, browserWithoutURLUs: 0))
+    }
+
+    // #67 AC-1
+    func testStreamedTextAppendsAndDoneDecidesAnswerAndConversation() async {
+        let server = FakeAgentServer()
+        await server.respond([.manual])
+        let model = makeModel(server)
+        await startManualStream(server, model)
+        XCTAssertEqual(model.conversation.pending?.answerText, "")
+        await accept(server)
+        await server.emit(.text("메신저 "))
+        await waitUntil { model.conversation.pending?.answerText == "메신저 " }
+        await server.emit(.text("알림이에요."))
+        await waitUntil { model.conversation.pending?.answerText == "메신저 알림이에요." }
+        XCTAssertNil(model.conversation.serverID)
+
+        let stored = UUID()
+        _ = await server.finish(answer: "저장된 답변", conversationID: stored)
+        await waitUntil { model.conversation.pending == nil }
+        XCTAssertEqual(model.conversation.questions.map(\.answer), ["저장된 답변"])
+        XCTAssertEqual(model.conversation.serverID, stored)
+    }
+
+    // #67 AC-2
+    func testTextRollbackClearsTextAndLaterTextStartsOver() async {
+        let server = FakeAgentServer()
+        await server.respond([.manual])
+        let model = makeModel(server)
+        await startManualStream(server, model)
+        await accept(server)
+        await server.emit(.text("가나"))
+        await waitUntil { model.conversation.pending?.answerText == "가나" }
+        await server.emit(.textRollback)
+        await waitUntil { model.conversation.pending?.answerText == "" }
+        XCTAssertTrue(model.conversation.isAwaitingAnswer)
+        await server.emit(.text("다"))
+        await waitUntil { model.conversation.pending?.answerText == "다" }
+    }
+
+    // #67 AC-3, AC-22
+    func testLookupStepsStackKeepThroughRollbackAndClearAtTheEnd() async {
+        let server = FakeAgentServer()
+        await server.respond([.manual])
+        let model = makeModel(server)
+        await startManualStream(server, model)
+        await accept(server)
+        await server.emit(.evidence(usage))
+        await server.emit(.text("가"))
+        await server.emit(.textRollback)
+        await server.emit(.evidence(.lapsePattern(lapsePattern())))
+        await server.emit(.text("나"))
+        await waitUntil { model.conversation.pending?.answerText == "나" }
+        XCTAssertEqual(model.conversation.pending?.steps, ["앱·사이트 사용 시간을 확인했습니다", "이탈 패턴을 확인했습니다"])
+
+        _ = await server.finish(answer: "답변")
+        await waitUntil { model.conversation.pending == nil }
+        XCTAssertEqual(model.conversation.questions.map(\.answer), ["답변"])
+        XCTAssertEqual(ActivityChatViewModel.step(for: .lapseContext(.init(
+            period: .init(from: "2026-11-30", to: "2026-11-30"), labelID: nil, entryTarget: nil, items: []))),
+            "이탈 전후 상황을 확인했습니다")
+        XCTAssertEqual(ActivityChatViewModel.step(for: .targetTransitions(.init(
+            period: .init(from: "2026-11-30", to: "2026-11-30"), count: 1, shortDwellCount: 0))),
+            "앱·사이트 사이 이동을 확인했습니다")
+    }
+
+    // #67 AC-18, AC-22
+    func testAcceptedResendClearsTextAndSteps() async {
+        let server = FakeAgentServer()
+        await server.respond([.manual, .manual])
+        let model = makeModel(server)
+        await startManualStream(server, model)
+        await accept(server)
+        await server.emit(.evidence(usage))
+        await server.emit(.text("가"))
+        await waitUntil { model.conversation.pending?.answerText == "가" }
+        await server.interrupt()
+        await waitUntil { await server.openStreams == 2 }
+        XCTAssertEqual(model.conversation.pending?.answerText, "가")
+        XCTAssertEqual(model.conversation.pending?.steps.count, 1)
+
+        await accept(server)
+        await waitUntil { model.conversation.pending?.answerText == "" && model.conversation.pending?.steps == [] }
+        await server.emit(.text("나"))
+        await waitUntil { model.conversation.pending?.answerText == "나" }
+        _ = await server.finish(answer: "답변")
+        await waitUntil { model.conversation.pending == nil }
+        let asks = await server.asks
+        XCTAssertEqual(asks.count, 2)
+        XCTAssertEqual(asks[0], asks[1])
+    }
+
+    // #67 AC-4
+    func testErrorKeepsReceivedTextWithoutRetryAndResendClearsIt() async {
+        let server = FakeAgentServer()
+        await server.respond([.manual])
+        let model = makeModel(server)
+        await startManualStream(server, model)
+        await accept(server)
+        await server.emit(.evidence(usage))
+        await server.emit(.text("가"))
+        await waitUntil { model.conversation.pending?.answerText == "가" }
+        await server.emit(.error(.agentAnswerUnavailable))
+        await waitUntil { model.conversation.pending?.state == .failed("답변이 끊겼습니다") }
+        XCTAssertEqual(model.conversation.pending?.answerText, "가")
+        XCTAssertEqual(model.conversation.pending?.steps, [])
+        await settle()
+        var asks = await server.asks
+        XCTAssertEqual(asks.count, 1)
+
+        await server.respond([.manual])
+        model.resend()
+        XCTAssertEqual(model.conversation.pending?.answerText, "")
+        await waitUntil { await server.openStreams == 2 }
+        asks = await server.asks
+        XCTAssertEqual(asks[1], asks[0])
+
+        await server.emit(.error(.agentAnswerUnavailable))
+        await waitUntil { model.conversation.pending?.state == .failed(ActivityChatViewModel.answerUnavailable) }
+    }
+
+    // #67 AC-5
+    func testBrokenStreamKeepsTextAndResendsUntilTheStoredAnswer() async {
+        let server = FakeAgentServer()
+        let gate = SleepGate()
+        await server.respond([.events([.text("가")], interrupted: true), .failure(MosemoAPIError.agentConversationBusy),
+                              .failure(MosemoAPIError.agentConversationBusy), .storedAnswer])
+        let model = ActivityChatViewModel(service: server, sleep: { _ in await gate.wait() })
+        model.send("질문")
+        await waitUntil { await gate.isWaiting }
+        XCTAssertEqual(model.conversation.pending?.answerText, "가")
+        XCTAssertTrue(model.conversation.isAwaitingAnswer)
+
+        await gate.openAll()
+        await waitUntil { model.conversation.pending == nil }
+        let asks = await server.asks
+        XCTAssertEqual(asks.count, 4)
+        XCTAssertEqual(Set(asks.map(\.id)).count, 1)
+        XCTAssertEqual(Set(asks.map(\.text)), ["질문"])
+        XCTAssertNil(asks[3].conversationID)
+        XCTAssertEqual(model.conversation.questions.map(\.answer), ["답변: 질문"])
+    }
+
+    // #67 AC-6 (timeouts and busy before the stream opens are covered above)
+    func testBrokenStreamsUseTheConnectionRetryCount() async {
+        let server = FakeAgentServer()
+        let broken = FakeAgentServer.Response.events([], interrupted: true)
+        await server.respond([.events([.text("가")], interrupted: true), broken, broken, broken])
+        let model = makeModel(server)
+        model.send("질문")
+        await waitUntil { model.conversation.pending?.state == .failed(connectionFailure) }
+        let asks = await server.asks
+        XCTAssertEqual(asks.count, 4)
+        XCTAssertEqual(model.conversation.pending?.answerText, "가")
+    }
+
+    // #67 AC-7
+    func testStopIsAvailableAfterAcceptanceAndSendsOneRequest() async {
+        let server = FakeAgentServer()
+        await server.respond([.manual])
+        let model = makeModel(server)
+        await startManualStream(server, model)
+        XCTAssertEqual(model.conversation.pending?.isStoppable, false)
+        model.stop()
+        await settle()
+        var stops = await server.stops
+        XCTAssertEqual(stops, [])
+
+        await accept(server)
+        await waitUntil { model.conversation.pending?.isStoppable == true }
+        await server.holdStops()
+        model.stop()
+        model.stop()
+        await waitUntil { await server.heldStops == 1 }
+        XCTAssertEqual(model.conversation.pending?.isStoppable, false)
+        XCTAssertTrue(model.conversation.isAwaitingAnswer)
+        stops = await server.stops
+        let asks = await server.asks
+        XCTAssertEqual(stops, [asks[0].id])
+        await server.releaseStop()
+        await waitUntil { model.conversation.pending == nil }
+    }
+
+    // #67 AC-8
+    func testStopAnswerEndsTheQuestionOnceAndMarksStopped() async {
+        for stopped in [true, false] {
+            let server = FakeAgentServer()
+            await server.respond([.manual])
+            await server.stopResponses([.answer(stopped: stopped)])
+            let model = makeModel(server)
+            await startManualStream(server, model)
+            await accept(server)
+            await server.emit(.text("가"))
+            await waitUntil { model.conversation.pending?.isStoppable == true }
+            model.stop()
+            await waitUntil { model.conversation.pending == nil }
+            XCTAssertEqual(model.conversation.questions.map(\.answer), ["중단 전 답변"])
+            XCTAssertEqual(model.conversation.questions.map(\.stopped), [stopped])
+            XCTAssertNotNil(model.conversation.serverID)
+
+            _ = await server.finish(answer: "늦게 온 답변")
+            await settle()
+            XCTAssertEqual(model.conversation.questions.count, 1)
+        }
+    }
+
+    // #67 AC-9
+    func testNothingStoredReturnsTheQuestionToTheInput() async {
+        let server = FakeAgentServer()
+        await server.respond([.manual])
+        let model = makeModel(server)
+        await startManualStream(server, model, "첫 질문")
+        await accept(server)
+        await waitUntil { model.conversation.pending?.isStoppable == true }
+        model.stop()
+        await waitUntil { model.conversation.pending == nil }
+        XCTAssertTrue(model.conversation.isUnstarted)
+        XCTAssertEqual(model.conversation.title, "새 대화")
+        XCTAssertEqual(model.draft, "첫 질문")
+        XCTAssertEqual(model.conversations.count, 1)
+
+        let id = UUID()
+        await server.seed(id: id, questions: ["예전 질문"])
+        await model.loadConversations()
+        model.selectConversation(id)
+        await waitUntil { model.conversation.questions.count == 1 }
+        await server.respond([.manual])
+        await startManualStream(server, model, "이어서", streams: 2)
+        await accept(server)
+        await waitUntil { model.conversation.pending?.isStoppable == true }
+        model.draft = "작성 중"
+        model.stop()
+        await waitUntil { model.conversation.pending == nil }
+        XCTAssertEqual(model.draft, "작성 중")
+        XCTAssertEqual(model.conversation.questions.map(\.text), ["예전 질문"])
+
+        // The stream's own `cancelled` ends the question the same way.
+        model.draft = ""
+        await server.respond([.manual])
+        await startManualStream(server, model, "다시", streams: 3)
+        let ask = await server.asks.last!
+        await server.emit(.cancelled(id: ask.id))
+        await waitUntil { model.conversation.pending == nil }
+        XCTAssertEqual(model.draft, "다시")
+        XCTAssertFalse(model.conversation.isAwaitingAnswer)
+    }
+
+    // #67 AC-10
+    func testStopWhileWaitingToResendHoldsTheResendAndResumesItWhenStopFails() async {
+        let server = FakeAgentServer()
+        let gate = SleepGate()
+        await server.respond([.manual, .manual])
+        await server.stopResponses([.failure(MosemoAPIError.networkUnavailable)])
+        let model = ActivityChatViewModel(service: server, sleep: { _ in await gate.wait() })
+        await startManualStream(server, model)
+        await accept(server)
+        await waitUntil { model.conversation.pending?.isStoppable == true }
+        await server.interrupt()
+        await waitUntil { await gate.isWaiting }
+        XCTAssertEqual(model.conversation.pending?.isStoppable, true)
+
+        await server.holdStops()
+        model.stop()
+        await waitUntil { await server.heldStops == 1 }
+        await gate.open()
+        await waitUntil { model.conversation.pending?.heldRetries != nil }
+        var asks = await server.asks
+        XCTAssertEqual(asks.count, 1)
+
+        await server.releaseStop()
+        await waitUntil { model.conversation.pending?.stopFailed == true }
+        XCTAssertEqual(model.conversation.pending?.isStoppable, true)
+        await waitUntil { await server.openStreams == 2 }
+        asks = await server.asks
+        XCTAssertEqual(asks.count, 2)
+        XCTAssertEqual(asks[0], asks[1])
+    }
+
+    // #67 AC-11
+    func testReopenedStoppedAnswerIsMarked() async {
+        let server = FakeAgentServer()
+        let id = UUID()
+        await server.seed(id: id, questions: ["멈춘 질문", "끝난 질문"], stopped: ["멈춘 질문"])
+        let model = makeModel(server)
+        await model.loadConversations()
+        model.selectConversation(id)
+        await waitUntil { model.conversation.questions.count == 2 }
+        XCTAssertEqual(model.conversation.questions.map(\.stopped), [true, false])
+
+        model.send("이어서")
+        await waitUntil { model.conversation.questions.count == 3 }
+        let asks = await server.asks
+        XCTAssertEqual(asks.last?.conversationID, id)
+    }
+
+    // #67 AC-19
+    func testOnlyTheFirstEndResultCounts() async {
+        // `error` first, then the stop response 204.
+        let errored = FakeAgentServer()
+        await errored.respond([.manual])
+        await errored.holdStops()
+        let erroredModel = makeModel(errored)
+        await startManualStream(errored, erroredModel)
+        await accept(errored)
+        await errored.emit(.text("가"))
+        await waitUntil { erroredModel.conversation.pending?.answerText == "가" }
+        erroredModel.stop()
+        await waitUntil { await errored.heldStops == 1 }
+        await errored.emit(.error(.agentAnswerUnavailable))
+        await waitUntil { erroredModel.conversation.pending?.state == .failed("답변이 끊겼습니다") }
+        await errored.releaseStop()
+        await settle()
+        XCTAssertEqual(erroredModel.conversation.pending?.state, .failed("답변이 끊겼습니다"))
+        XCTAssertEqual(erroredModel.conversation.pending?.answerText, "가")
+
+        // `done` first, then a failed stop request.
+        let done = FakeAgentServer()
+        await done.respond([.manual])
+        await done.stopResponses([.failure(MosemoAPIError.networkUnavailable)])
+        await done.holdStops()
+        let doneModel = makeModel(done)
+        await startManualStream(done, doneModel)
+        await accept(done)
+        await waitUntil { doneModel.conversation.pending?.isStoppable == true }
+        doneModel.stop()
+        await waitUntil { await done.heldStops == 1 }
+        _ = await done.finish(answer: "답변")
+        await waitUntil { doneModel.conversation.pending == nil }
+        await done.releaseStop()
+        await settle()
+        XCTAssertEqual(doneModel.conversation.questions.map(\.answer), ["답변"])
+        XCTAssertNil(doneModel.conversation.pending)
+        let doneAsks = await done.asks
+        XCTAssertEqual(doneAsks.count, 1)
+
+        // The stop response 200 first, then the stream breaks.
+        let stopped = FakeAgentServer()
+        await stopped.respond([.manual])
+        await stopped.stopResponses([.answer(stopped: true)])
+        let stoppedModel = makeModel(stopped)
+        await startManualStream(stopped, stoppedModel)
+        await accept(stopped)
+        await waitUntil { stoppedModel.conversation.pending?.isStoppable == true }
+        stoppedModel.stop()
+        await waitUntil { stoppedModel.conversation.pending == nil }
+        await stopped.interrupt()
+        await settle()
+        let stoppedAsks = await stopped.asks
+        XCTAssertEqual(stoppedAsks.count, 1)
+
+        // A resend after `error` ignores the earlier attempt's stop response.
+        let resent = FakeAgentServer()
+        await resent.respond([.manual, .manual])
+        await resent.holdStops()
+        let resentModel = makeModel(resent)
+        await startManualStream(resent, resentModel)
+        await accept(resent)
+        await waitUntil { resentModel.conversation.pending?.isStoppable == true }
+        resentModel.stop()
+        await waitUntil { await resent.heldStops == 1 }
+        await resent.emit(.error(.agentAnswerUnavailable))
+        await waitUntil { resentModel.conversation.pending?.state != .sending }
+        resentModel.resend()
+        await waitUntil { await resent.openStreams == 2 }
+        await resent.releaseStop()
+        await settle()
+        XCTAssertEqual(resentModel.conversation.pending?.state, .sending)
+        XCTAssertTrue(resentModel.conversation.isAwaitingAnswer)
+    }
+
+    // #67 AC-20
+    func testBusyOnAResendMakesStopAvailable() async {
+        let server = FakeAgentServer()
+        let gate = SleepGate()
+        await server.respond([.events([.text("가")], interrupted: true), .failure(MosemoAPIError.agentConversationBusy), .manual])
+        let model = ActivityChatViewModel(service: server, sleep: { _ in await gate.wait() })
+        model.send("질문")
+        await waitUntil { await gate.isWaiting }
+        XCTAssertEqual(model.conversation.pending?.isStoppable, false)
+        await gate.open()
+        await waitUntil { model.conversation.pending?.isStoppable == true }
+    }
+
+    // #67 AC-21
+    func testCancelledFirstQuestionFoldsIntoTheExistingNewConversation() async {
+        let server = FakeAgentServer()
+        await server.respond([.manual])
+        let model = makeModel(server)
+        let first = model.selectedConversationID
+        await startManualStream(server, model, "첫 질문")
+        model.newConversation()
+        let other = model.selectedConversationID
+        XCTAssertNotEqual(first, other)
+        model.selectConversation(first)
+
+        let ask = await server.asks.last!
+        await server.emit(.cancelled(id: ask.id))
+        await waitUntil { !model.conversations.contains { $0.id == first } }
+        XCTAssertEqual(model.selectedConversationID, other)
+        XCTAssertEqual(model.conversations.map(\.id), [other])
+        XCTAssertEqual(model.draft, "첫 질문")
+    }
+
+    func testUnauthorizedStopSignsOut() async {
+        let server = FakeAgentServer()
+        await server.respond([.manual])
+        await server.unauthorized("stop")
+        var failures = 0
+        let model = makeModel(server) { failures += 1 }
+        await startManualStream(server, model)
+        await accept(server)
+        await waitUntil { model.conversation.pending?.isStoppable == true }
+        model.stop()
+        await waitUntil { failures == 1 }
+    }
+
+    func testStreamingAnswerAndStoppedMarkRender() async {
+        _ = NSApplication.shared
+        let server = FakeAgentServer()
+        let id = UUID()
+        await server.seed(id: id, questions: ["멈춘 질문"], stopped: ["멈춘 질문"])
+        await server.respond([.manual])
+        let model = makeModel(server)
+        await model.loadConversations()
+        model.selectConversation(id)
+        await waitUntil { model.conversation.questions.count == 1 }
+        await startManualStream(server, model, "이어서")
+        await accept(server)
+        await server.emit(.evidence(usage))
+        await server.emit(.text("흘러나오는 답변"))
+        await waitUntil { model.conversation.pending?.answerText == "흘러나오는 답변" }
+        let host = NSHostingView(rootView: ActivityChatView(model: model).frame(width: 1000, height: 600))
+        host.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(host.fittingSize.height, 0)
+    }
+
     // MARK: - Answer evidence (Issue #64)
 
     private func target(_ name: String) -> EvidenceTarget {
@@ -743,7 +1199,6 @@ private actor FakeAgentServer: ActivityAgentServing {
     private(set) var getCount = 0
     private(set) var deletes: [UUID] = []
     private var conversations: [(id: UUID, questions: [AgentQuestion])] = []
-    private var scripted: [Result<Void, Error>] = []
     private var alwaysFailing: Error?
     private var held: [String: CheckedContinuation<Void, Never>] = [:]
     private var holding: Set<String> = []
@@ -754,8 +1209,41 @@ private actor FakeAgentServer: ActivityAgentServing {
     private var holdsNextList = false
     private var dropsNextAnswer = false
     private var evidence: [AgentEvidence] = []
+    private var responses: [Response] = []
+    private var manualStreams: [AsyncThrowingStream<AgentQuestionEvent, any Error>.Continuation] = []
+    private(set) var stops: [UUID] = []
+    private var stopResults: [StopResult] = []
+    private var holdsStops = false
+    private var stopHolds: [CheckedContinuation<Void, Never>] = []
 
-    func script(_ results: [Result<Void, Error>]) { scripted = results }
+    enum Response {
+        case failure(Error)
+        /// These events, then the end of the stream; `interrupted` breaks it instead of finishing it.
+        case events([AgentQuestionEvent], interrupted: Bool)
+        /// A stream the test drives with `emit`, `finish` and `interrupt`.
+        case manual
+        /// The answer was stored meanwhile: `done` only.
+        case storedAnswer
+    }
+
+    enum StopResult {
+        case answer(stopped: Bool)
+        case nothing
+        case failure(Error)
+    }
+
+    func script(_ results: [Result<Void, Error>]) {
+        responses = results.compactMap { if case .failure(let error) = $0 { .failure(error) } else { nil } }
+    }
+    func respond(_ responses: [Response]) { self.responses = responses }
+    func stopResponses(_ results: [StopResult]) { stopResults = results }
+    func holdStops() { holdsStops = true }
+    var heldStops: Int { stopHolds.count }
+    func releaseStop() {
+        holdsStops = false
+        stopHolds.forEach { $0.resume() }
+        stopHolds = []
+    }
     func always(_ error: Error) { alwaysFailing = error }
     func hold(_ text: String) { holding.insert(text) }
     func release(_ text: String) {
@@ -779,44 +1267,106 @@ private actor FakeAgentServer: ActivityAgentServing {
             AgentQuestion(id: UUID(), conversationID: id, text: text, askedAt: Date(), answerText: "답변: \(text)"), at: 0)
     }
 
-    func seed(id: UUID, questions: [String]) {
+    func seed(id: UUID, questions: [String], stopped: Set<String> = []) {
         conversations.append((id, questions.map {
-            AgentQuestion(id: UUID(), conversationID: id, text: $0, askedAt: Date(), answerText: "답변: \($0)", evidence: evidence)
+            AgentQuestion(id: UUID(), conversationID: id, text: $0, askedAt: Date(), answerText: "답변: \($0)", evidence: evidence,
+                          stopped: stopped.contains($0))
         }))
     }
 
     func streamAgentQuestion(id: UUID, conversationID: UUID?, text: String) async throws
         -> AsyncThrowingStream<AgentQuestionEvent, any Error> {
-        throw MosemoAPIError.agentAnswerUnavailable
-    }
-
-    func stopAgentQuestion(id: UUID) async throws -> AgentQuestion? { nil }
-
-    func askAgentQuestion(id: UUID, conversationID: UUID?, text: String) async throws -> AgentQuestion {
         asks.append(Ask(id: id, conversationID: conversationID, text: text))
         if unauthorizedOperation == "ask" { throw MosemoAPIError.authenticationRequired }
         if let alwaysFailing { throw alwaysFailing }
-        if !scripted.isEmpty, case .failure(let error) = scripted.removeFirst() { throw error }
+        if !responses.isEmpty {
+            switch responses.removeFirst() {
+            case .failure(let error): throw error
+            case .events(let events, let interrupted): return Self.stream(events, interrupted: interrupted)
+            case .manual:
+                let (stream, continuation) = AsyncThrowingStream<AgentQuestionEvent, any Error>.makeStream()
+                manualStreams.append(continuation)
+                return stream
+            case .storedAnswer:
+                return Self.stream([.done(store(id: id, conversationID: conversationID, text: text))], interrupted: false)
+            }
+        }
         if holding.contains(text) { await withCheckedContinuation { held[text] = $0 } }
-        // The server returns the stored answer when the same question id is sent again.
-        if let stored = conversations.lazy.flatMap(\.questions).first(where: { $0.id == id }) { return stored }
-        let target = conversationID ?? UUID()
-        guard conversationID == nil || conversations.contains(where: { $0.id == target }) else {
+        // The server returns only the stored answer when the same question id is sent again.
+        if let stored = storedQuestion(id) { return Self.stream([.done(stored)], interrupted: false) }
+        guard conversationID == nil || conversations.contains(where: { $0.id == conversationID }) else {
             throw MosemoAPIError.agentConversationNotFound
         }
-        let question = AgentQuestion(id: id, conversationID: target, text: text, askedAt: Date(), answerText: "답변: \(text)",
-                                     evidence: evidence)
+        let question = store(id: id, conversationID: conversationID, text: text)
+        if dropsNextAnswer {
+            dropsNextAnswer = false
+            throw MosemoAPIError.timedOut
+        }
+        return Self.stream([.accepted(id: id, conversationID: question.conversationID, askedAt: question.askedAt),
+                            .text(question.answerText), .done(question)], interrupted: false)
+    }
+
+    func stopAgentQuestion(id: UUID) async throws -> AgentQuestion? {
+        stops.append(id)
+        if unauthorizedOperation == "stop" { throw MosemoAPIError.authenticationRequired }
+        if holdsStops { await withCheckedContinuation { stopHolds.append($0) } }
+        switch stopResults.isEmpty ? .nothing : stopResults.removeFirst() {
+        case .nothing: return nil
+        case .failure(let error): throw error
+        case .answer(let stopped):
+            let ask = asks.last { $0.id == id }!
+            return store(id: id, conversationID: ask.conversationID, text: ask.text, answer: "중단 전 답변", stopped: stopped)
+        }
+    }
+
+    private static func stream(_ events: [AgentQuestionEvent], interrupted: Bool) -> AsyncThrowingStream<AgentQuestionEvent, any Error> {
+        let (stream, continuation) = AsyncThrowingStream<AgentQuestionEvent, any Error>.makeStream()
+        events.forEach { continuation.yield($0) }
+        continuation.finish(throwing: interrupted ? MosemoAPIError.agentStreamInterrupted : nil)
+        return stream
+    }
+
+    private func storedQuestion(_ id: UUID) -> AgentQuestion? {
+        conversations.lazy.flatMap(\.questions).first { $0.id == id }
+    }
+
+    /// Stores an answer like the server does, moving its conversation to the top.
+    @discardableResult
+    private func store(id: UUID, conversationID: UUID?, text: String, answer: String? = nil, stopped: Bool = false) -> AgentQuestion {
+        if let stored = storedQuestion(id) { return stored }
+        let target = conversationID ?? UUID()
+        let question = AgentQuestion(id: id, conversationID: target, text: text, askedAt: Date(),
+                                     answerText: answer ?? "답변: \(text)", evidence: evidence, stopped: stopped)
         if let index = conversations.firstIndex(where: { $0.id == target }) {
             conversations[index].questions.append(question)
             conversations.insert(conversations.remove(at: index), at: 0)
         } else {
             conversations.insert((target, [question]), at: 0)
         }
-        if dropsNextAnswer {
-            dropsNextAnswer = false
-            throw MosemoAPIError.timedOut
-        }
         return question
+    }
+
+    // MARK: Manual streams
+
+    var openStreams: Int { manualStreams.count }
+
+    /// Sends an event on the latest manual stream.
+    func emit(_ event: AgentQuestionEvent) {
+        manualStreams.last?.yield(event)
+    }
+
+    /// Ends the latest manual stream with a stored answer, kept in `conversationID`.
+    func finish(answer: String, conversationID: UUID? = nil) -> AgentQuestion {
+        let ask = asks.last!
+        let question = store(id: ask.id, conversationID: conversationID ?? ask.conversationID, text: ask.text, answer: answer)
+        manualStreams.last?.yield(.done(question))
+        manualStreams.last?.finish()
+        return question
+    }
+
+    /// Breaks the latest manual stream without an end event.
+    func interrupt() {
+        manualStreams.last?.finish(throwing: MosemoAPIError.agentStreamInterrupted)
     }
 
     func listAgentConversations() async throws -> [AgentConversationSummary] {
@@ -853,7 +1403,16 @@ private actor FakeAgentServer: ActivityAgentServing {
 
 private actor SleepGate {
     private var waiter: CheckedContinuation<Void, Never>?
+    private var passes = false
     var isWaiting: Bool { waiter != nil }
-    func wait() async { await withCheckedContinuation { waiter = $0 } }
+    func wait() async {
+        guard !passes else { return }
+        await withCheckedContinuation { waiter = $0 }
+    }
     func open() { waiter?.resume(); waiter = nil }
+    /// Lets this and every later wait pass at once.
+    func openAll() {
+        passes = true
+        open()
+    }
 }
