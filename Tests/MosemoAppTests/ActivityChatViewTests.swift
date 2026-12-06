@@ -1003,6 +1003,43 @@ final class ActivityChatViewTests: XCTestCase {
         await waitUntil { model.conversation.pending?.isStoppable == true }
     }
 
+    func testBusyOnTheFirstRequestOfAResendMakesStopAvailable() async {
+        let server = FakeAgentServer()
+        let gate = SleepGate()
+        await server.respond([.manual, .failure(MosemoAPIError.agentConversationBusy), .manual])
+        let model = ActivityChatViewModel(service: server, sleep: { _ in await gate.wait() })
+        await startManualStream(server, model)
+        await server.emit(.error(.agentAnswerUnavailable))
+        await waitUntil { model.conversation.pending?.state != .sending }
+        model.resend()
+        await waitUntil { await gate.isWaiting }
+        XCTAssertEqual(model.conversation.pending?.isStoppable, true)
+    }
+
+    func testResendResumedAfterAFailedStopKeepsItsWait() async {
+        let server = FakeAgentServer()
+        let gate = SleepGate()
+        await server.respond([.manual, .manual])
+        await server.stopResponses([.failure(MosemoAPIError.networkUnavailable)])
+        await server.holdStops()
+        let model = ActivityChatViewModel(service: server, sleep: { _ in await gate.wait() })
+        await startManualStream(server, model)
+        await accept(server)
+        await waitUntil { model.conversation.pending?.isStoppable == true }
+        model.stop()
+        await waitUntil { await server.heldStops == 1 }
+        await server.interrupt()
+        await waitUntil { await gate.isWaiting }
+        XCTAssertNil(model.conversation.pending?.heldResend)
+
+        await gate.open()
+        await waitUntil { model.conversation.pending?.heldResend == .resend(.init(connection: 1, busy: 0)) }
+        await server.releaseStop()
+        await waitUntil { await server.openStreams == 2 }
+        let waiting = await gate.isWaiting
+        XCTAssertFalse(waiting)
+    }
+
     // #67 AC-21
     func testCancelledFirstQuestionFoldsIntoTheExistingNewConversation() async {
         let server = FakeAgentServer()

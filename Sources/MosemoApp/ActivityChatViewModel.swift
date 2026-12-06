@@ -42,6 +42,8 @@ struct ChatPendingQuestion: Equatable {
     var canStop = false
     var isStopping = false
     var stopFailed = false
+    /// This attempt resends an id already sent, so even its first `AGENT_CONVERSATION_BUSY` is about this question.
+    var resendsSentID = false
     /// An automatic resend held back by a stop request; it resumes if the stop fails.
     var heldResend: HeldResend?
 
@@ -279,6 +281,7 @@ final class ActivityChatViewModel: ObservableObject {
     func resend() {
         guard let index = index(of: selectedConversationID),
               var pending = conversations[index].pending, pending.state != .sending else { return }
+        pending.resendsSentID = !pending.needsNewID
         if pending.needsNewID { pending.id = UUID() }
         pending.needsNewID = false
         pending.state = .sending
@@ -340,7 +343,8 @@ final class ActivityChatViewModel: ObservableObject {
             } catch MosemoAPIError.agentConversationBusy {
                 exhausted = retries.busy >= 50
                 // Only a resend can be busy with this very question.
-                if retries != .init(), let index = index(of: localID), current(localID, attempt) != nil {
+                if retries != .init() || pending.resendsSentID, let index = index(of: localID),
+                   current(localID, attempt) != nil {
                     conversations[index].pending?.canStop = true
                 }
                 if !exhausted { retries.busy += 1 }
