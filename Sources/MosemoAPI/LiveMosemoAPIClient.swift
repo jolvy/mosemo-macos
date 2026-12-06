@@ -914,9 +914,10 @@ extension LiveMosemoAPIClient: ActivityAgentServing {
             case .undocumented(let code, _): throw Self.error(forHTTPStatus: code)
             }
         } catch {
+            let mapped = await mappedAgentError(error)
             // A cancelled attempt must not read as a network failure that the caller would send again.
             if Task.isCancelled { throw CancellationError() }
-            throw await mappedAgentError(error)
+            throw mapped
         }
     }
 
