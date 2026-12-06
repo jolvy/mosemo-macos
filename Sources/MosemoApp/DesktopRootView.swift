@@ -510,6 +510,11 @@ private struct UnavailableActivityAgent: ActivityAgentServing {
     func askAgentQuestion(id: UUID, conversationID: UUID?, text: String) async throws -> AgentQuestion {
         throw MosemoAPIError.agentAnswerUnavailable
     }
+    func streamAgentQuestion(id: UUID, conversationID: UUID?, text: String) async throws
+        -> AsyncThrowingStream<AgentQuestionEvent, any Error> {
+        throw MosemoAPIError.agentAnswerUnavailable
+    }
+    func stopAgentQuestion(id: UUID) async throws -> AgentQuestion? { nil }
     func listAgentConversations() async throws -> [AgentConversationSummary] { [] }
     func agentConversation(id: UUID) async throws -> AgentConversation {
         throw MosemoAPIError.agentConversationNotFound

@@ -33,4 +33,6 @@ public enum MosemoAPIError: Error, Equatable, Sendable {
     case agentUsageDenied
     /// `AGENT_ANSWER_UNAVAILABLE` (503).
     case agentAnswerUnavailable
+    /// A question stream that had opened ended or broke before `done`, `cancelled` or `error`.
+    case agentStreamInterrupted
 }

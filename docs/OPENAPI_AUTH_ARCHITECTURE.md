@@ -133,8 +133,8 @@ AES-GCM으로 본문을 암호화한다. 암호화 키는 Debug·Release 모두 
 | 생성 모드 | `types`, `client` |
 | 접근 수준 | `internal` |
 | 이름 전략 | `idiomatic` |
-| 포함 operation | token 교환, 현재 계정 조회, 라벨 목록·검토 타임라인·구간 상태 조회, Device 등록, 활동 레코드 생성, 관찰 타임라인 조회, 활동 에이전트 질문·대화 목록·대화 조회·대화 삭제 |
-| 포함 schema | 활동 에이전트 근거 형식 4개(`LapsePatternEvidenceResponse`, `LapseContextEvidenceResponse`, `UsageEvidenceResponse`, `TargetTransitionsEvidenceResponse`) |
+| 포함 operation | token 교환, 현재 계정 조회, 라벨 목록·검토 타임라인·구간 상태 조회, Device 등록, 활동 레코드 생성, 관찰 타임라인 조회, 활동 에이전트 질문·스트리밍 질문·답변 중단·대화 목록·대화 조회·대화 삭제 |
+| 포함 schema | 활동 에이전트 근거 형식 4개(`LapsePatternEvidenceResponse`, `LapseContextEvidenceResponse`, `UsageEvidenceResponse`, `TargetTransitionsEvidenceResponse`), 스트리밍 질문 이벤트 형식 4개(`QuestionAcceptedEvent`, `AnswerTextEvent`, `AnswerTextRollbackEvent`, `QuestionCancelledEvent`) |
 | generator | `1.13.0` |
 | runtime | `1.12.0` |
 | URLSession transport | `1.3.0` |
@@ -147,6 +147,7 @@ AES-GCM으로 본문을 암호화한다. 암호화 키는 Debug·Release 모두 
 `GET /api/v1/labels`, `GET /api/v1/activities/label-timeline`,
 `GET /api/v1/activities/segments/{segment_id}/label-state`,
 `GET /api/v1/activities/timeline`, `POST /api/v1/agent/questions`,
+`POST /api/v1/agent/questions/stream`, `POST /api/v1/agent/questions/{question_id}/stop`,
 `GET /api/v1/agent/conversations`, `GET`·`DELETE /api/v1/agent/conversations/{conversation_id}`이다.
 
 초기에는 build-tool plugin에서 빌드할 때마다 코드를 생성하려 했다. 실제 Xcode
@@ -269,9 +270,35 @@ OAuth cookie는 API transport가 아니라 시스템 browser session의 책임�
 
 ### 활동 에이전트
 
-`ActivityAgentServing`이 질문 보내기, 대화 목록·조회·삭제를 공개한다. 서버는 답변을 다
-만든 뒤 한 번에 응답하고 처리 상한이 45초이므로, 질문만 request·resource timeout 60초의
-별도 ephemeral 세션(`agentQuestionSessionConfiguration()`)으로 보낸다.
+`ActivityAgentServing`이 질문 보내기(한 번에 받기·스트리밍), 답변 중단, 대화 목록·조회·삭제를
+공개한다. 답변 하나의 처리 상한이 45초이므로 질문은 이벤트 사이(request) 60초, 전체(resource)
+120초의 별도 ephemeral 세션(`agentQuestionSessionConfiguration()`)으로 보낸다. 답변 중단은
+서버가 중단 처리를 끝낸 뒤 응답하므로 15초 세션(`agentStopSessionConfiguration()`)으로 보낸다.
+한 번에 받는 질문(`askAgentQuestion`)은 화면이 스트리밍으로 옮겨 갈 때(#71) 지운다.
+
+- 스트리밍 질문(`streamAgentQuestion`)은 200 `text/event-stream` 본문을
+  `asDecodedServerSentEvents()`로 읽고 `event` 이름으로 `data`의 형식을 골라
+  `AgentQuestionEvent`의 비동기 순서열로 내준다(`AgentQuestionEventReader`). 생성기는 이벤트
+  형식들을 묶은 union 타입을 만들지 않으므로 이벤트 형식 4개는 `filter.schemas`로 생성한다.
+
+  | `event` | `data` | `AgentQuestionEvent` |
+  | --- | --- | --- |
+  | `accepted` | `QuestionAcceptedEvent` | `.accepted(id:conversationID:askedAt:)` |
+  | `evidence` | 답변 근거 항목 하나 | `.evidence(AgentEvidence)`, 모르는 `kind`·읽지 못한 항목은 건너뜀 |
+  | `text` | `AnswerTextEvent` | `.text(delta)` |
+  | `textRollback` | `AnswerTextRollbackEvent` | `.textRollback` |
+  | `done` | `QuestionResponse` | `.done(AgentQuestion)`, 끝 |
+  | `cancelled` | `QuestionCancelledEvent` | `.cancelled(id:)`, 끝 |
+  | `error` | `ErrorResponse` | `.error(MosemoAPIError)`, 끝 |
+
+  모르는 `event` 이름과 SSE 주석 줄은 건너뛴다. 끝 이벤트 뒤에는 더 읽지 않고 연결을 닫는다.
+- 스트림이 열리기 전의 실패(시간 초과·네트워크 오류·접수 전 오류 응답)는 `streamAgentQuestion`
+  호출이 던진다. 열린 스트림이 끝 이벤트 없이 끝나거나 끊기면 순서열을 읽는 쪽이
+  `agentStreamInterrupted`를 받는다. 알려진 이벤트의 `data`가 형식에 맞지 않으면
+  `unexpectedResponse(statusCode: 200)`을 받는다.
+- 답변 중단(`stopAgentQuestion`)은 본문 없이 보내고, 200이면 저장된 질문·답변, 204면 `nil`
+  ("저장된 것이 없음")을 돌려준다.
+- 모든 답변 모델(`AgentQuestion`)은 `stopped`를 가진다. 중단으로 끝난 답변이면 true다.
 
 - 새 대화의 첫 질문은 요청 본문에 `"conversationId": null`을 실어 보낸다. 생성기가
   null 분기가 있는 `anyOf`를 건너뛰므로 `update_openapi.sh`가 이 속성을 타입 없는 값
@@ -320,6 +347,10 @@ UI는 HTTP status나 생성 response enum을 직접 판단하지 않는다.
 | 에이전트 402 `AGENT_USAGE_DENIED` | `agentUsageDenied` | 재시도하지 않음 |
 | 에이전트 503 `AGENT_ANSWER_UNAVAILABLE` | `agentAnswerUnavailable` | 재시도하지 않음 |
 | 에이전트 422 | `validationFailed` | 재시도하지 않음 |
+| 스트리밍 질문이 열린 뒤 끝 이벤트 없이 끝남·끊김 | `agentStreamInterrupted` | 순서열을 읽을 때 받음. 재전송은 화면 모델이 판단 |
+| 스트리밍 질문의 `error` 이벤트 `AGENT_ANSWER_UNAVAILABLE` | `.error(.agentAnswerUnavailable)` 이벤트 | 순서열의 끝 이벤트. 자동 재전송하지 않음 |
+| 답변 중단 204 | `nil` | 저장된 것이 없음 |
+| 답변 중단 401·422·5xx·timeout·네트워크 오류 | `authenticationRequired`·`validationFailed`·`serverError(statusCode:)`·`timedOut`·`networkUnavailable` | 401은 token 삭제 |
 
 형식이 깨진 오류 본문도 서버의 `detail` 문자열에 의존하지 않고 operation과
 HTTP status로 분류한다. HTTP 응답을 받기 전에 발생한 알 수 없는 실패는 현재
@@ -413,6 +444,9 @@ checkout한 서버 저장소의 계약 파일을 상위 계약으로 복사한�
 - 활동 에이전트 질문의 `conversationId` null 직렬화, 모르는 근거 `kind` 허용, 근거 네 종류의
   서버 순서·필드·null 값 매핑, 60초 세션,
   `error.status`별 오류 매핑과 대화 목록·조회·삭제 경로
+- 스트리밍 질문의 이벤트 순서·모르는 이벤트와 주석 건너뛰기·`cancelled`·`error` 이벤트, 접수 전 오류
+  일곱 가지 매핑, 열리기 전 실패와 열린 뒤 끊김의 구분, 60초·120초 세션
+- 답변 중단의 200(`stopped`)·204·422·401·5xx·네트워크 오류 매핑과 15초 세션, 답변의 `stopped` 읽기
 
 CI 완료 조건은 다음과 같다.
 

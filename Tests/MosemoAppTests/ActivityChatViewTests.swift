@@ -785,6 +785,13 @@ private actor FakeAgentServer: ActivityAgentServing {
         }))
     }
 
+    func streamAgentQuestion(id: UUID, conversationID: UUID?, text: String) async throws
+        -> AsyncThrowingStream<AgentQuestionEvent, any Error> {
+        throw MosemoAPIError.agentAnswerUnavailable
+    }
+
+    func stopAgentQuestion(id: UUID) async throws -> AgentQuestion? { nil }
+
     func askAgentQuestion(id: UUID, conversationID: UUID?, text: String) async throws -> AgentQuestion {
         asks.append(Ask(id: id, conversationID: conversationID, text: text))
         if unauthorizedOperation == "ask" { throw MosemoAPIError.authenticationRequired }

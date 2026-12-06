@@ -19,6 +19,8 @@ filter:
     - focusSessionsComplete
     - focusSessionsList
     - agentQuestionsAsk
+    - agentQuestionsStream
+    - agentQuestionStop
     - agentConversationsList
     - agentConversationGet
     - agentConversationDelete
@@ -27,3 +29,7 @@ filter:
     - LapseContextEvidenceResponse
     - UsageEvidenceResponse
     - TargetTransitionsEvidenceResponse
+    - QuestionAcceptedEvent
+    - AnswerTextEvent
+    - AnswerTextRollbackEvent
+    - QuestionCancelledEvent

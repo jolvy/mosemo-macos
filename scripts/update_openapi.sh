@@ -144,6 +144,14 @@ jq -e '
     (.components.schemas.CapturedText.properties.originalByteLength.anyOf
         | map(.type) | sort == ["integer", "null"]) and
     (.paths["/api/v1/agent/questions"].post.operationId == "agentQuestionsAsk") and
+    (.paths["/api/v1/agent/questions/stream"].post.operationId == "agentQuestionsStream") and
+    (.paths["/api/v1/agent/questions/stream"].post.responses["200"].content["text/event-stream"] != null) and
+    (.paths["/api/v1/agent/questions/{question_id}/stop"].post.operationId == "agentQuestionStop") and
+    (["200", "204", "401", "422"] | all(. as $status
+        | $document.paths["/api/v1/agent/questions/{question_id}/stop"].post.responses[$status] != null)) and
+    (.components.schemas.AnswerResponse.required | index("stopped") != null) and
+    (["QuestionAcceptedEvent", "AnswerTextEvent", "AnswerTextRollbackEvent", "QuestionCancelledEvent"]
+        | all(. as $schema | $document.components.schemas[$schema] != null)) and
     (.components.schemas.QuestionRequest.required | index("conversationId") != null) and
     (.components.schemas.QuestionRequest.properties.conversationId.anyOf
         | map(.type) | sort == ["null", "string"]) and
