@@ -10,11 +10,16 @@ struct MosemoApp: App {
     @StateObject private var auth: AuthCoordinator
     private let apiClient: LiveMosemoAPIClient?
     @AppStorage("onboardingCompleted") private var onboardingCompleted = false
+    @AppStorage("autoUpdateEnabled") private var autoUpdateEnabled = false
+    @StateObject private var updater: AppUpdater
     private let reviewReader: (any LabelReviewReading)?
 
     init() {
         let collector = CollectorViewModel()
         _model = StateObject(wrappedValue: collector)
+        let updater = AppUpdater()
+        _updater = StateObject(wrappedValue: updater)
+        updater.setAutoUpdate(_autoUpdateEnabled.wrappedValue)
 
         if let baseURL = AppConfiguration.apiBaseURL {
             do {
@@ -124,8 +129,12 @@ struct MosemoApp: App {
         }
         .defaultSize(width: 900, height: 640)
 
-        MenuBarExtra("Mosemo", systemImage: model.collectionAllowed ? "scope" : "pause.circle") {
+        MenuBarExtra("Mosemo", systemImage: updater.state == .ready
+            ? "arrow.down.circle" : model.collectionAllowed ? "scope" : "pause.circle") {
             CollectorMenuView(model: model, auth: auth)
+            if updater.isAvailable {
+                UpdateMenuView(updater: updater, autoUpdateEnabled: $autoUpdateEnabled)
+            }
         }
         .menuBarExtraStyle(.window)
 
@@ -245,6 +254,44 @@ private struct CollectorMenuView: View {
             NSApplication.shared.windows
                 .first { $0.title == "Collector 진단" }?
                 .makeKeyAndOrderFront(nil)
+        }
+    }
+}
+
+private struct UpdateMenuView: View {
+    @ObservedObject var updater: AppUpdater
+    @Binding var autoUpdateEnabled: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Divider()
+            HStack {
+                if updater.state == .ready {
+                    Button("지금 재시작") { updater.restartToUpdate() }
+                } else {
+                    Button("업데이트 확인") { Task { await updater.checkForUpdate() } }
+                        .disabled(updater.state == .checking || updater.state == .building)
+                }
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Toggle("자동 업데이트", isOn: $autoUpdateEnabled)
+            }
+        }
+        .padding([.horizontal, .bottom])
+        .frame(width: 520)
+        .onChange(of: autoUpdateEnabled) { _, enabled in updater.setAutoUpdate(enabled) }
+    }
+
+    private var message: String {
+        switch updater.state {
+        case .idle: ""
+        case .checking: "확인 중…"
+        case .upToDate: "최신 버전입니다."
+        case .building: "새 버전 빌드 중…"
+        case .ready: "새 버전 준비됨"
+        case .failed(let reason): "\(reason) (로그: ~/Library/Logs/mosemo-update.log)"
         }
     }
 }
