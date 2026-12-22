@@ -104,6 +104,31 @@ final class CollectorObservationTests: XCTestCase {
         XCTAssertEqual(model.events.filter { $0.safeEvent.observationState == .observed }.map { $0.safeEvent.occurredAt }, [0, 21, 23].map(source.date))
     }
 
+    func testJanusTabIsCollectedLikeABrowserAndPrivateWindowHasNoContext() async {
+        let source = ObservationSource()
+        source.bundleID = JanusTabClient.bundleID
+        source.janusTab = JanusTab(version: 1, windowId: 1, tabId: 7, url: "https://example.com/a", title: "A")
+        let model = source.makeCollector()
+        await waitUntil { model.events.count == 1 }
+        XCTAssertEqual(model.events.last?.safeEvent.registeredDomain, "example.com")
+        XCTAssertEqual(model.events.last?.safeEvent.surfaceType, .browserPage)
+
+        source.advance(to: 1)
+        source.janusTab = JanusTab(version: 1, private: true)
+        model.pollCurrentActivity()
+        await waitUntil { model.events.count == 2 }
+        XCTAssertEqual(model.events.last?.safeEvent.protectedContext, true)
+        XCTAssertNil(model.events.last?.safeEvent.appBundleID)
+    }
+
+    func testJanusWithoutReadableTabIsCollectedAsAnApplication() async {
+        let source = ObservationSource()
+        source.bundleID = JanusTabClient.bundleID
+        let model = source.makeCollector()
+        await waitUntil { model.events.count == 1 }
+        XCTAssertEqual(model.events.last?.safeEvent.surfaceType, .application)
+    }
+
     func testChromeResultFromBeforePauseIsDiscardedAfterResume() async throws {
         let source = ObservationSource()
         source.bundleID = ChromeAppleEventClient.bundleID
@@ -519,6 +544,7 @@ private final class ObservationSource {
     var bundleID: String? = "com.example.editor"
     let workspace = WorkspaceObserver()
     var chromeReads = 0
+    var janusTab: JanusTab?
     var holdChromeReads = false
     var pendingChromeReads: [CheckedContinuation<Result<ChromeReadResult, ChromeReadFailure>, Never>] = []
     var holdApplicationReads = false
@@ -573,6 +599,7 @@ private final class ObservationSource {
                 }
                 return self.firefoxResult
             },
+            readJanus: { self.janusTab },
             readApplicationWindow: { _ in
                 if self.holdApplicationReads {
                     return await withCheckedContinuation { self.pendingApplicationReads.append($0) }

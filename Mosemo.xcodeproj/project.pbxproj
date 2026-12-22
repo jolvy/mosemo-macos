@@ -23,6 +23,7 @@
 		200000000000000000000027 /* TimelineFetching.swift in Sources */ = {isa = PBXBuildFile; fileRef = 300000000000000000000027 /* TimelineFetching.swift */; };
 		200000000000000000000028 /* TimelineViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 300000000000000000000028 /* TimelineViewModel.swift */; };
 		2000000000000000000000E1 /* AppUpdater.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3000000000000000000000E1 /* AppUpdater.swift */; };
+		2000000000000000000000E2 /* JanusTabClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3000000000000000000000E2 /* JanusTabClient.swift */; };
 		200000000000000000000029 /* TimelineUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 300000000000000000000029 /* TimelineUITests.swift */; };
 		200000000000000000000031 /* OfflineActivityCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 300000000000000000000031 /* OfflineActivityCoordinator.swift */; };
 		200000000000000000000032 /* ApplicationWindowContextClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 300000000000000000000032 /* ApplicationWindowContextClient.swift */; };
@@ -56,6 +57,7 @@
 		300000000000000000000027 /* TimelineFetching.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimelineFetching.swift; sourceTree = "<group>"; };
 		300000000000000000000028 /* TimelineViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimelineViewModel.swift; sourceTree = "<group>"; };
 		3000000000000000000000E1 /* AppUpdater.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppUpdater.swift; sourceTree = "<group>"; };
+		3000000000000000000000E2 /* JanusTabClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JanusTabClient.swift; sourceTree = "<group>"; };
 		300000000000000000000029 /* TimelineUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimelineUITests.swift; sourceTree = "<group>"; };
 		300000000000000000000031 /* OfflineActivityCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineActivityCoordinator.swift; sourceTree = "<group>"; };
 		300000000000000000000032 /* ApplicationWindowContextClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApplicationWindowContextClient.swift; sourceTree = "<group>"; };
@@ -132,6 +134,7 @@
 				300000000000000000000027 /* TimelineFetching.swift */,
 				300000000000000000000028 /* TimelineViewModel.swift */,
 				3000000000000000000000E1 /* AppUpdater.swift */,
+				3000000000000000000000E2 /* JanusTabClient.swift */,
 			);
 			path = MosemoApp;
 			sourceTree = "<group>";
@@ -255,6 +258,7 @@
 				200000000000000000000027 /* TimelineFetching.swift in Sources */,
 				200000000000000000000028 /* TimelineViewModel.swift in Sources */,
 				2000000000000000000000E1 /* AppUpdater.swift in Sources */,
+				2000000000000000000000E2 /* JanusTabClient.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -183,7 +183,8 @@ final class OfflineActivityCoordinator {
                 ? .absent
                 : event.appBundleID.flatMap(Self.applicationName).map(ActivityObservedString.captured) ?? .absent
             let browser: ActivityWebContext
-            if event.appBundleID == ChromeAppleEventClient.bundleID || event.appBundleID == SystemEventsClient.firefoxBundleID {
+            if event.appBundleID == ChromeAppleEventClient.bundleID || event.appBundleID == SystemEventsClient.firefoxBundleID
+                || (event.appBundleID == JanusTabClient.bundleID && browserContext != nil) {
                 let title = contextUnavailable ? nil : browserContext?.title.map(ActivityPrivacyFilter.title)
                 let web = browserContext?.url.map(ActivityPrivacyFilter.url) ?? .unavailable(reason: "browser_context_unavailable")
                 browser = .browser(ActivityBrowserContext(

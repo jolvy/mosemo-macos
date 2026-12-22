@@ -45,6 +45,7 @@ struct CollectorObservationEnvironment {
     var frontmostBundleID: () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }
     var readChrome: (() async -> Result<ChromeReadResult, ChromeReadFailure>)? = nil
     var readFirefox: (() async -> Result<FirefoxObservation, SystemEventsReadFailure>)? = nil
+    var readJanus: (() async -> JanusTab?)? = nil
     var readApplicationWindow: ((String) async -> ApplicationWindowReadResult)? = nil
     var isAccessibilityTrusted: () -> Bool = { AXIsProcessTrusted() }
     var captureReturnAnchor: (() -> ReturnAnchorDescriptor?)? = nil
@@ -87,6 +88,9 @@ final class CollectorViewModel: ObservableObject {
     private var chromeObservation: ChromeObservationIdentity?
     private var firefoxObservation: FirefoxObservationIdentity?
     private var chromePollInFlight = false
+    private var janusObservation: ChromeObservationIdentity?
+    private var janusPollInFlight = false
+    private let janusQueue = DispatchQueue(label: "io.mosemo.collector.janus-socket")
     private var firefoxPollInFlight = false
     private var applicationWindowPollInFlight = false
     private var applicationWindowTransition: ActivityTransitionType?
@@ -457,6 +461,7 @@ final class CollectorViewModel: ObservableObject {
         lastObservationFailure = nil
         activeBundleID = bundleID
         chromeObservation = nil
+        janusObservation = nil
         firefoxObservation = nil
         lastChromePollCompletedAt = nil
         lastFirefoxPollCompletedAt = nil
@@ -469,6 +474,9 @@ final class CollectorViewModel: ObservableObject {
         } else if bundleID == SystemEventsClient.firefoxBundleID {
             browserApplicationTransition = transition
             pollFirefoxIfNeeded()
+        } else if bundleID == JanusTabClient.bundleID {
+            browserApplicationTransition = transition
+            pollJanusIfNeeded()
         } else {
             browserApplicationTransition = nil
             applicationWindowTransition = transition
@@ -638,6 +646,76 @@ final class CollectorViewModel: ObservableObject {
         }
     }
 
+    private func pollJanusIfNeeded() {
+        guard
+            collectionAllowed,
+            environment.frontmostBundleID() == JanusTabClient.bundleID,
+            !janusPollInFlight
+        else { return }
+
+        janusPollInFlight = true
+        let generation = observationGeneration
+        Task { [weak self] in
+            guard let self else { return }
+            let tab = await self.readJanusTab()
+            self.janusPollInFlight = false
+            guard self.collectionAllowed,
+                  self.observationGeneration == generation,
+                  self.environment.frontmostBundleID() == JanusTabClient.bundleID else {
+                self.pollCurrentActivity()
+                return
+            }
+            self.handleJanusTab(tab)
+        }
+    }
+
+    private func readJanusTab() async -> JanusTab? {
+        if let readJanus = environment.readJanus { return await readJanus() }
+        return await withCheckedContinuation { continuation in
+            janusQueue.async { continuation.resume(returning: JanusTabClient.read()) }
+        }
+    }
+
+    private func handleJanusTab(_ tab: JanusTab?) {
+        guard let observation = tab?.observation else {
+            // 탭을 알 수 없으면 일반 앱처럼 창 제목만 수집한다.
+            guard janusObservation != nil || periodicObservationDue else { return }
+            let transition = browserApplicationTransition ?? .periodicObservation
+            janusObservation = nil
+            browserApplicationTransition = nil
+            pollApplicationWindow(bundleID: JanusTabClient.bundleID, transition: transition)
+            return
+        }
+
+        let identity = observation.identity
+        var transition = browserApplicationTransition
+        if transition == nil {
+            transition = janusObservation == nil
+                ? .chromeURLChange
+                : ChromeTransitionDetector.transition(from: janusObservation, to: identity)
+        }
+        janusObservation = identity
+        if transition == nil, periodicObservationDue { transition = .periodicObservation }
+        guard let transition else { return }
+        browserApplicationTransition = nil
+
+        let classification = identity.classification
+        emitTransition(SafeActivityEvent(
+            eventType: .activity,
+            appBundleID: JanusTabClient.bundleID,
+            registeredDomain: classification.registeredDomain,
+            surfaceType: classification.surfaceType,
+            transitionType: transition,
+            observationState: classification.observationState,
+            inputOccurred: nil,
+            occurredAt: environment.now(),
+            detectionLatencyMilliseconds: 0,
+            protectedContext: classification.protectedContext
+        ), browserContext: observation.diagnosticContext,
+           windowTitle: observation.diagnosticContext?.title,
+           countsAsDetection: transition != .initialContext && transition != .periodicObservation)
+    }
+
     private func pollFirefoxIfNeeded() {
         guard
             collectionAllowed,
@@ -728,6 +806,7 @@ final class CollectorViewModel: ObservableObject {
 
     private func emitObservationUnavailable(reason: String) {
         guard collectionAllowed else { return }
+        janusObservation = nil
         chromeObservation = nil
         firefoxObservation = nil
         lastChromePollCompletedAt = nil
@@ -860,6 +939,7 @@ final class CollectorViewModel: ObservableObject {
         lastObservationFailure = nil
         activeBundleID = nil
         lastFullObservationUptime = nil
+        janusObservation = nil
         chromeObservation = nil
         firefoxObservation = nil
         lastChromePollCompletedAt = nil
@@ -919,6 +999,8 @@ final class CollectorViewModel: ObservableObject {
             pollChromeIfNeeded()
         } else if bundleID == SystemEventsClient.firefoxBundleID {
             pollFirefoxIfNeeded()
+        } else if bundleID == JanusTabClient.bundleID {
+            pollJanusIfNeeded()
         } else if periodicObservationDue {
             pollApplicationWindow(bundleID: bundleID, transition: .periodicObservation)
         }
