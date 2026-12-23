@@ -171,9 +171,20 @@ public struct FocusSessionRecord: Equatable, Sendable, Identifiable {
     }
 }
 
+/// A paused span `[startedAt, endedAt)` inside a focus session.
+public struct FocusSessionPause: Equatable, Sendable {
+    public let startedAt: Date
+    public let endedAt: Date
+
+    public init(startedAt: Date, endedAt: Date) {
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+    }
+}
+
 public protocol FocusSessionServing: Sendable {
     func startFocusSession(id: UUID, deviceID: UUID, startedAt: Date, targetSeconds: Int) async throws -> FocusSessionRecord
-    func completeFocusSession(id: UUID, endedAt: Date, workSeconds: Int, labelID: UUID, description: String) async throws -> FocusSessionRecord
+    func completeFocusSession(id: UUID, endedAt: Date, workSeconds: Int, pauses: [FocusSessionPause], labelID: UUID, description: String) async throws -> FocusSessionRecord
     func listFocusSessions(date: TimelineDate) async throws -> [FocusSessionRecord]
 }
 

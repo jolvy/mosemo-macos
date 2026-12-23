@@ -196,6 +196,8 @@ jq '
      .components.schemas.FocusSessionResponse.properties.labelId,
      .components.schemas.BatchActivityObservation.properties.focusSessionId,
      .components.schemas.BatchCollectionStateChanged.properties.focusSessionId) |= without_null_branch |
+    # A dropped pauses property would leave completions without their pause spans.
+    .components.schemas.FocusSessionCompleteRequest.properties.pauses |= without_null_branch |
     (.components.schemas.FocusSessionResponse.required) |= map(select(. != "endedAt" and . != "workSeconds" and . != "labelId")) |
     (.components.schemas.CapturedText.properties.originalByteLength) |= (
         . as $property

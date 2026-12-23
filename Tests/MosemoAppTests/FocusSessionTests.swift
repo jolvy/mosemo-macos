@@ -170,7 +170,7 @@ private actor RetryingFocusService: FocusSessionServing {
         if startRequests.count == 1 { throw MosemoAPIError.networkUnavailable }
         return value
     }
-    func completeFocusSession(id: UUID, endedAt: Date, workSeconds: Int, labelID: UUID, description: String) async throws -> FocusSessionRecord {
+    func completeFocusSession(id: UUID, endedAt: Date, workSeconds: Int, pauses: [FocusSessionPause], labelID: UUID, description: String) async throws -> FocusSessionRecord {
         let start = startRequests.last!
         let value = FocusSessionRecord(id: id, deviceID: start.deviceID, startedAt: start.startedAt, endedAt: endedAt, targetSeconds: start.targetSeconds, workSeconds: workSeconds, labelID: labelID, description: description)
         completionRequests.append(value)
@@ -214,7 +214,7 @@ private actor DelayedHistoryService: FocusSessionServing {
         try await Task.sleep(for: .milliseconds(80))
         return FocusSessionRecord(id: id, deviceID: deviceID, startedAt: startedAt, endedAt: nil, targetSeconds: targetSeconds, workSeconds: nil, labelID: nil, description: "")
     }
-    func completeFocusSession(id: UUID, endedAt: Date, workSeconds: Int, labelID: UUID, description: String) async throws -> FocusSessionRecord { throw MosemoAPIError.networkUnavailable }
+    func completeFocusSession(id: UUID, endedAt: Date, workSeconds: Int, pauses: [FocusSessionPause], labelID: UUID, description: String) async throws -> FocusSessionRecord { throw MosemoAPIError.networkUnavailable }
 }
 
 @MainActor
@@ -230,7 +230,7 @@ extension FocusSessionTests {
         }
         model.detachActivitySession()
         await starting.value
-        XCTAssertEqual(model.phase, .ready)
+        XCTAssertEqual(model.phase, .paused)
         XCTAssertTrue(attached.allSatisfy { $0 == nil })
         XCTAssertFalse(model.isSaving)
     }

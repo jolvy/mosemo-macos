@@ -115,8 +115,11 @@ final class OfflineActivityCoordinator {
     }
 
     func activate(_ account: Account?) async {
-        focusSessionID = nil
-        focusWindows.removeAll()
+        // Reactivating the same account keeps the running focus session linked.
+        if account?.id != self.account?.id {
+            focusSessionID = nil
+            focusWindows.removeAll()
+        }
         sendTask?.cancel()
         batchWaitTask?.cancel()
         generation += 1

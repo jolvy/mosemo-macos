@@ -2908,6 +2908,10 @@ internal enum Components {
             ///
             /// - Remark: Generated from `#/components/schemas/FocusSessionCompleteRequest/labelId`.
             internal var labelId: Swift.String
+            /// 일시중지 구간 [시작, 종료). 보내지 않으면 일시중지 정보가 없는 세션입니다.
+            ///
+            /// - Remark: Generated from `#/components/schemas/FocusSessionCompleteRequest/pauses`.
+            internal var pauses: [Components.Schemas.FocusSessionPauseRequest]?
             /// 일시중지 시간을 제외한 실제 작업 초입니다.
             ///
             /// - Remark: Generated from `#/components/schemas/FocusSessionCompleteRequest/workSeconds`.
@@ -2918,22 +2922,26 @@ internal enum Components {
             ///   - description: 선택적인 작업 설명입니다.
             ///   - endedAt: 일시중지 포함 UTC 세션 종료 시각입니다.
             ///   - labelId: 계정의 활성 라벨 식별자입니다.
+            ///   - pauses: 일시중지 구간 [시작, 종료). 보내지 않으면 일시중지 정보가 없는 세션입니다.
             ///   - workSeconds: 일시중지 시간을 제외한 실제 작업 초입니다.
             internal init(
                 description: Swift.String? = nil,
                 endedAt: Foundation.Date,
                 labelId: Swift.String,
+                pauses: [Components.Schemas.FocusSessionPauseRequest]? = nil,
                 workSeconds: Swift.Int
             ) {
                 self.description = description
                 self.endedAt = endedAt
                 self.labelId = labelId
+                self.pauses = pauses
                 self.workSeconds = workSeconds
             }
             internal enum CodingKeys: String, CodingKey {
                 case description
                 case endedAt
                 case labelId
+                case pauses
                 case workSeconds
             }
             internal init(from decoder: any Swift.Decoder) throws {
@@ -2950,6 +2958,10 @@ internal enum Components {
                     Swift.String.self,
                     forKey: .labelId
                 )
+                self.pauses = try container.decodeIfPresent(
+                    [Components.Schemas.FocusSessionPauseRequest].self,
+                    forKey: .pauses
+                )
                 self.workSeconds = try container.decode(
                     Swift.Int.self,
                     forKey: .workSeconds
@@ -2958,6 +2970,7 @@ internal enum Components {
                     "description",
                     "endedAt",
                     "labelId",
+                    "pauses",
                     "workSeconds"
                 ])
             }

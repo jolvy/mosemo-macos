@@ -818,9 +818,9 @@ extension LiveMosemoAPIClient: FocusSessionServing {
         } catch { throw await mappedFocusError(error) }
     }
 
-    public func completeFocusSession(id: UUID, endedAt: Date, workSeconds: Int, labelID: UUID, description: String) async throws -> FocusSessionRecord {
+    public func completeFocusSession(id: UUID, endedAt: Date, workSeconds: Int, pauses: [FocusSessionPause], labelID: UUID, description: String) async throws -> FocusSessionRecord {
         do {
-            let output = try await authenticatedClient.focusSessionsComplete(path: .init(focusSessionId: id.uuidString), body: .json(.init(description: description, endedAt: endedAt, labelId: labelID.uuidString, workSeconds: workSeconds)))
+            let output = try await authenticatedClient.focusSessionsComplete(path: .init(focusSessionId: id.uuidString), body: .json(.init(description: description, endedAt: endedAt, labelId: labelID.uuidString, pauses: pauses.map { .init(endedAt: $0.endedAt, startedAt: $0.startedAt) }, workSeconds: workSeconds)))
             switch output {
             case .ok(let response): return try Self.focusRecord(response.body.json)
             case .unauthorized: throw MosemoAPIError.authenticationRequired

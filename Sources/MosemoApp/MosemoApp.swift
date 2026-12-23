@@ -13,6 +13,7 @@ struct MosemoApp: App {
     @AppStorage("autoUpdateEnabled") private var autoUpdateEnabled = false
     @StateObject private var updater: AppUpdater
     private let reviewReader: (any LabelReviewReading)?
+    @StateObject private var focusSessions: FocusSessionStore
 
     init() {
         let collector = CollectorViewModel()
@@ -21,6 +22,7 @@ struct MosemoApp: App {
         _updater = StateObject(wrappedValue: updater)
         updater.setAutoUpdate(_autoUpdateEnabled.wrappedValue)
 
+        let auth: AuthCoordinator
         if let baseURL = AppConfiguration.apiBaseURL {
             do {
                 let storage = try AppConfiguration.apiStorage()
@@ -31,13 +33,13 @@ struct MosemoApp: App {
                 let deviceRegistrationStateStore = try storage
                     .makeDeviceRegistrationStateStore()
                 apiClient = client
-                _auth = StateObject(wrappedValue: AuthCoordinator(
+                auth = AuthCoordinator(
                     client: client,
                     deviceRegistrationStateStore: deviceRegistrationStateStore,
                     eraseAccountActivity: { [collector] accountID in
                         await collector.eraseActivityData(for: accountID)
                     }
-                ))
+                )
                 reviewReader = client
                 do {
                     let queueDirectory = try FileManager.default.url(
@@ -56,27 +58,52 @@ struct MosemoApp: App {
             } catch let error as URLError where error.code == .badURL {
                 apiClient = nil
                 reviewReader = nil
-                _auth = StateObject(wrappedValue: AuthCoordinator(
+                auth = AuthCoordinator(
                     client: nil,
                     configurationMessage: "API 서버 주소가 올바르지 않습니다."
-                ))
+                )
             } catch {
                 apiClient = nil
                 reviewReader = nil
-                _auth = StateObject(wrappedValue: AuthCoordinator(
+                auth = AuthCoordinator(
                     client: nil,
                     configurationMessage: "앱 저장소를 초기화할 수 없습니다."
-                ))
+                )
             }
         } else {
             apiClient = nil
             reviewReader = nil
-            _auth = StateObject(wrappedValue: AuthCoordinator(
+            auth = AuthCoordinator(
                 client: nil,
                 configurationMessage: "API 서버 주소가 설정되지 않았습니다."
-            ))
+            )
         }
+        _auth = StateObject(wrappedValue: auth)
+
+        let labelReader = reviewReader
+        let focusSessions = FocusSessionStore(
+            fetchLabels: { try await labelReader?.listLabels() ?? [] },
+            service: apiClient,
+            activitySessionChanged: collector.focusSessionChanged
+        )
+        _focusSessions = StateObject(wrappedValue: focusSessions)
+        #if DEBUG
+        if Self.isUIPreview { return }
+        #endif
+        focusSessions.observe(auth: auth, collector: collector)
     }
+
+    #if DEBUG
+    private static var isUIPreview: Bool {
+        ["--timeline-ui-preview", "--activity-chat-ui-preview", "--focus-session-ui-preview", "--label-review-ui-preview"]
+            .contains { CommandLine.arguments.contains($0) }
+    }
+
+    private static let previewFocusModel = FocusSessionViewModel(
+        fetchLabels: { try await FocusSessionPreviewReader().listLabels() },
+        timeZone: TimeZone(identifier: "Asia/Seoul") ?? .current
+    )
+    #endif
 
     var body: some Scene {
         Window("Mosemo", id: "main") {
@@ -95,7 +122,7 @@ struct MosemoApp: App {
                         ),
                         reviewFetcher: MockLabelReviewFetcher.demo,
                         reviewWriter: MockLabelConfirmationWriter(),
-                        focusLabelReader: FocusSessionPreviewReader(),
+                        focusModel: Self.previewFocusModel,
                         signOut: nil,
                         acceptedActivityUploads: Self.previewUploadEvents,
                         previewUpload: CommandLine.arguments.contains("--timeline-preview-follow-bottom")
@@ -110,6 +137,7 @@ struct MosemoApp: App {
                     DesktopRootView(
                         model: model,
                         auth: auth,
+                        focusSessions: focusSessions,
                         timelineClient: apiClient,
                         reviewReader: reviewReader,
                         onboardingCompleted: $onboardingCompleted
@@ -119,6 +147,7 @@ struct MosemoApp: App {
                 DesktopRootView(
                     model: model,
                     auth: auth,
+                    focusSessions: focusSessions,
                     timelineClient: apiClient,
                     reviewReader: reviewReader,
                     onboardingCompleted: $onboardingCompleted
