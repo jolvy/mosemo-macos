@@ -87,6 +87,7 @@ struct MosemoApp: App {
             fetchLabels: { try await labelReader?.listLabels() ?? [] },
             service: apiClient,
             stateStore: focusStateStore,
+            notifier: Bundle.main.bundleIdentifier == nil ? nil : UserNotificationFocusNotifier(),
             activitySessionChanged: collector.focusSessionChanged
         )
         _focusSessions = StateObject(wrappedValue: focusSessions)
@@ -161,12 +162,14 @@ struct MosemoApp: App {
         }
         .defaultSize(width: 900, height: 640)
 
-        MenuBarExtra("Mosemo", systemImage: updater.state == .ready
-            ? "arrow.down.circle" : model.collectionAllowed ? "scope" : "pause.circle") {
+        MenuBarExtra {
+            FocusSessionMenuView(store: focusSessions)
             CollectorMenuView(model: model, auth: auth)
             if updater.isAvailable {
                 UpdateMenuView(updater: updater, autoUpdateEnabled: $autoUpdateEnabled)
             }
+        } label: {
+            MenuBarLabel(updater: updater, model: model, focusSessions: focusSessions)
         }
         .menuBarExtraStyle(.window)
 
@@ -205,6 +208,88 @@ struct MosemoApp: App {
             .autoconnect()
             .map { _ in previewAccount.id }
             .eraseToAnyPublisher()
+    }
+}
+
+enum MenuBarIcon {
+    static func name(updateReady: Bool, focusPhase: FocusSessionViewModel.Phase?, collectionAllowed: Bool) -> String {
+        if updateReady { return "arrow.down.circle" }
+        if focusPhase == .paused { return "playpause.circle" }
+        return collectionAllowed ? "scope" : "pause.circle"
+    }
+}
+
+/// Lives as long as the menu bar item, so it can open the window when no other view exists.
+private struct MenuBarLabel: View {
+    @ObservedObject var updater: AppUpdater
+    @ObservedObject var model: CollectorViewModel
+    @ObservedObject var focusSessions: FocusSessionStore
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Group {
+            if let focus = focusSessions.current {
+                FocusAwareIcon(focus: focus, updateReady: updater.state == .ready,
+                               collectionAllowed: model.collectionAllowed)
+            } else {
+                Image(systemName: MenuBarIcon.name(updateReady: updater.state == .ready, focusPhase: nil,
+                                                   collectionAllowed: model.collectionAllowed))
+            }
+        }
+        .accessibilityLabel("Mosemo")
+        .onReceive(focusSessions.$focusPageRequested) { requested in
+            guard requested else { return }
+            openWindow(id: "main")
+            NSApplication.shared.activate()
+        }
+    }
+
+    private struct FocusAwareIcon: View {
+        @ObservedObject var focus: FocusSessionViewModel
+        let updateReady: Bool
+        let collectionAllowed: Bool
+
+        var body: some View {
+            Image(systemName: MenuBarIcon.name(updateReady: updateReady, focusPhase: focus.phase,
+                                               collectionAllowed: collectionAllowed))
+        }
+    }
+}
+
+private struct FocusSessionMenuView: View {
+    @ObservedObject var store: FocusSessionStore
+
+    var body: some View {
+        if let focus = store.current {
+            Status(focus: focus, end: store.endSessionFromMenu)
+        }
+    }
+
+    private struct Status: View {
+        @ObservedObject var focus: FocusSessionViewModel
+        let end: () -> Void
+
+        var body: some View {
+            if let status = focus.menuStatus {
+                GroupBox("집중 세션") {
+                    HStack {
+                        Text(status.title)
+                        Text(status.time).monospacedDigit()
+                        Spacer()
+                        ForEach(status.actions, id: \.self) { action in
+                            Button(action.title) {
+                                switch action {
+                                case .resume: focus.resume()
+                                case .end: end()
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding([.horizontal, .top])
+                .frame(width: 520)
+            }
+        }
     }
 }
 

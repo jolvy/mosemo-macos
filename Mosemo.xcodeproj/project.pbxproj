@@ -37,6 +37,7 @@
 		2000000000000000000000C5 /* AnswerEvidenceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3000000000000000000000C5 /* AnswerEvidenceView.swift */; };
 		2000000000000000000000F1 /* FocusSessionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3000000000000000000000F1 /* FocusSessionView.swift */; };
 		2000000000000000000000F2 /* FocusSessionViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3000000000000000000000F2 /* FocusSessionViewModel.swift */; };
+		2000000000000000000000F3 /* FocusSessionNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3000000000000000000000F3 /* FocusSessionNotifications.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -72,6 +73,7 @@
 		3000000000000000000000C5 /* AnswerEvidenceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnswerEvidenceView.swift; sourceTree = "<group>"; };
 		3000000000000000000000F1 /* FocusSessionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocusSessionView.swift; sourceTree = "<group>"; };
 		3000000000000000000000F2 /* FocusSessionViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocusSessionViewModel.swift; sourceTree = "<group>"; };
+		3000000000000000000000F3 /* FocusSessionNotifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocusSessionNotifications.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -125,6 +127,7 @@
 				300000000000000000000019 /* AuthCoordinator.swift */,
 				300000000000000000000020 /* DesktopRootView.swift */,
 				3000000000000000000000F2 /* FocusSessionViewModel.swift */,
+				3000000000000000000000F3 /* FocusSessionNotifications.swift */,
 				3000000000000000000000F1 /* FocusSessionView.swift */,
 				300000000000000000000021 /* LabelReviewView.swift */,
 				300000000000000000000022 /* LabelReviewFetching.swift */,
@@ -249,6 +252,7 @@
 				200000000000000000000019 /* AuthCoordinator.swift in Sources */,
 				200000000000000000000020 /* DesktopRootView.swift in Sources */,
 				2000000000000000000000F2 /* FocusSessionViewModel.swift in Sources */,
+				2000000000000000000000F3 /* FocusSessionNotifications.swift in Sources */,
 				2000000000000000000000F1 /* FocusSessionView.swift in Sources */,
 				200000000000000000000021 /* LabelReviewView.swift in Sources */,
 				200000000000000000000022 /* LabelReviewFetching.swift in Sources */,

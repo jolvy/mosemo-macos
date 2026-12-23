@@ -25,6 +25,7 @@ struct DesktopRootView: View {
                     reviewFetcher: LiveLabelReviewFetcher(reader: reviewReader),
                     reviewWriter: timelineClient,
                     focusModel: focusModel,
+                    focusPageRequested: $focusSessions.focusPageRequested,
                     agentService: timelineClient,
                     signOut: auth.signOut,
                     deleteAccount: auth.requestAccountDeletion,
@@ -93,6 +94,7 @@ struct MainWorkspaceView: View {
     @StateObject private var reviewModel: LabelReviewViewModel
     @StateObject private var chatModel: ActivityChatViewModel
     private let focusModel: FocusSessionViewModel
+    @Binding private var focusPageRequested: Bool
 
     private let accountID: UUID
     private let acceptedActivityUploads: AnyPublisher<UUID, Never>
@@ -108,6 +110,7 @@ struct MainWorkspaceView: View {
         reviewFetcher: any LabelReviewFetching,
         reviewWriter: any LabelConfirmationWriting,
         focusModel: FocusSessionViewModel,
+        focusPageRequested: Binding<Bool> = .constant(false),
         agentService: (any ActivityAgentServing)? = nil,
         signOut: (() -> Void)?,
         deleteAccount: (() -> Void)? = nil,
@@ -133,6 +136,7 @@ struct MainWorkspaceView: View {
         }
         #endif
         self.focusModel = focusModel
+        _focusPageRequested = focusPageRequested
         _chatModel = StateObject(wrappedValue: ActivityChatViewModel(
             service: agentService ?? UnavailableActivityAgent(),
             authenticationFailed: authenticationFailed
@@ -173,6 +177,11 @@ struct MainWorkspaceView: View {
             .background(Color(nsColor: .windowBackgroundColor))
         }
         .frame(minWidth: selectedPage == .focusSession ? 900 : 720, minHeight: 520)
+        .onChange(of: focusPageRequested, initial: true) { _, requested in
+            guard requested else { return }
+            selectedPage = .focusSession
+            focusPageRequested = false
+        }
         .onReceive(acceptedActivityUploads) { uploadedAccountID in
             guard uploadedAccountID == accountID else { return }
             Task { await timelineModel.activityUploaded() }

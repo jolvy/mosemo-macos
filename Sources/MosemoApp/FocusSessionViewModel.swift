@@ -41,6 +41,9 @@ final class FocusSessionViewModel: ObservableObject {
     var deviceID: UUID?
     var timeZone: TimeZone
     private let isAutomaticPauseActive: @MainActor () -> Bool
+    private let notifier: (any FocusSessionNotifying)?
+    /// A pause the user did not ask for, or a restored session, that they have not been told about yet.
+    private var noticeDue = false
     private let wallClock: () -> Date
     private let activitySessionChanged: @MainActor (UUID?) -> Void
     private var sessionID: UUID?
@@ -93,8 +96,10 @@ final class FocusSessionViewModel: ObservableObject {
         wallClock: @escaping () -> Date = { .now },
         activitySessionChanged: @escaping @MainActor (UUID?) -> Void = { _ in },
         isAutomaticPauseActive: @escaping @MainActor () -> Bool = { false },
-        authenticationFailed: @escaping @MainActor () -> Void = {}
+        authenticationFailed: @escaping @MainActor () -> Void = {},
+        notifier: (any FocusSessionNotifying)? = nil
     ) {
+        self.notifier = notifier
         self.service = service
         self.accountID = accountID
         self.stateStore = stateStore
@@ -190,7 +195,9 @@ final class FocusSessionViewModel: ObservableObject {
             persistenceError = nil
             // A detached model belongs to a signed-out account, which is itself a pause cause.
             start(paused: !isAttached || isAutomaticPauseActive())
+            noticeDue = phase == .paused
             persist()
+            notifier?.requestPermission()
         } catch {
             persistenceError = "세션을 시작하지 못했습니다. 시작을 눌러 다시 시도해주세요."
             if lifecycleGeneration == expectedGeneration { handleAuthentication(error) }
@@ -279,8 +286,54 @@ final class FocusSessionViewModel: ObservableObject {
             pausedAt = stoppedAt
             phase = .paused
         }
+        noticeDue = true
         persist()
     }
+
+    /// Sends the due notification once the user is back: signed in, with no automatic cause left.
+    func deliverNotice() {
+        guard noticeDue, isAttached, !isAutomaticPauseActive(), let sessionID, let status = menuStatus else { return }
+        noticeDue = false
+        notifier?.send(
+            sessionID: sessionID,
+            body: phase == .review ? "완료를 기다리는 세션이 있습니다." : "세션이 일시정지되어 있습니다.",
+            actions: phase == .review ? [.end] : status.actions)
+    }
+
+    private func clearNotice() {
+        noticeDue = false
+        notifier?.clear()
+    }
+
+    /// Runs a notification or menu action; false for a session that is no longer this one.
+    @discardableResult
+    func perform(_ action: FocusSessionAction, sessionID: UUID) -> Bool {
+        guard sessionID == self.sessionID else { return false }
+        switch action {
+        case .resume: resume()
+        case .end:
+            end()
+            clearNotice()
+        }
+        return true
+    }
+
+    struct MenuStatus: Equatable {
+        let title: String
+        let time: String
+        let actions: [FocusSessionAction]
+    }
+
+    var menuStatus: MenuStatus? {
+        switch phase {
+        case .ready: nil
+        case .running: MenuStatus(title: "진행 중", time: Self.format(displaySeconds), actions: [])
+        case .paused: MenuStatus(title: "일시정지", time: Self.format(displaySeconds), actions: [.resume, .end])
+        case .review: MenuStatus(title: "완료 대기", time: Self.format(workSeconds), actions: [])
+        }
+    }
+
+    var currentSessionID: UUID? { sessionID }
 
     /// Saved before the linked record is queued, so that a restored pause cannot start before it.
     func recordLinked(sessionID: UUID, observedAt: Date) {
@@ -320,6 +373,7 @@ final class FocusSessionViewModel: ObservableObject {
 
     private func discardSession() {
         deleteSaved()
+        clearNotice()
         clearTimer()
         persistenceError = nil
         selectedLabelID = nil
@@ -328,8 +382,15 @@ final class FocusSessionViewModel: ObservableObject {
         phase = .ready
     }
 
+    /// A cause the user did not choose; they are told about it when they return.
+    func pauseAutomatically() {
+        guard phase == .running else { return }
+        pause()
+        if phase == .paused { noticeDue = true }
+    }
+
     func detachActivitySession() {
-        if phase == .running { pause() }
+        pauseAutomatically()
         isAttached = false
         lifecycleGeneration += 1
         activitySessionChanged(nil)
@@ -392,6 +453,7 @@ final class FocusSessionViewModel: ObservableObject {
         startedAt = clock()
         phase = .running
         persist()
+        clearNotice()
     }
 
     func end() {
@@ -403,6 +465,7 @@ final class FocusSessionViewModel: ObservableObject {
         endedDate = endedDate ?? pausedAt ?? wallClock()
         phase = .review
         persist()
+        clearNotice()
     }
 
     func reset() {
@@ -423,6 +486,7 @@ final class FocusSessionViewModel: ObservableObject {
     private func prepareNextSession(label: LabelCatalogEntry, seconds: TimeInterval, description: String) {
         lastCompleted = CompletedSession(seconds: seconds, label: label, description: description)
         deleteSaved()
+        clearNotice()
         clearTimer()
         self.description = ""
         selectedLabelID = labels.contains { $0.id == label.id } ? label.id : nil
@@ -474,6 +538,12 @@ struct UnavailableFocusSessionStateStore: FocusSessionStateStoring {
 @MainActor
 final class FocusSessionStore: ObservableObject {
     @Published private(set) var current: FocusSessionViewModel?
+    /// Set when the window should show the focus session page; the page view resets it.
+    @Published var focusPageRequested = false
+    private let notifier: (any FocusSessionNotifying)?
+    /// An action can launch the app, before there is a restored session to run it on.
+    private var launchAction: (action: FocusSessionAction, sessionID: UUID)?
+    private var hasRestored = false
     private var models: [UUID: FocusSessionViewModel] = [:]
     private let stateStore: (any FocusSessionStateStoring)?
     private var pauseReasons: Set<String> = []
@@ -490,10 +560,12 @@ final class FocusSessionStore: ObservableObject {
         fetchLabels: @escaping @Sendable () async throws -> [LabelCatalogEntry],
         service: (any FocusSessionServing)?,
         stateStore: (any FocusSessionStateStoring)? = nil,
+        notifier: (any FocusSessionNotifying)? = nil,
         clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         wallClock: @escaping () -> Date = { .now },
         activitySessionChanged: @escaping @MainActor (UUID?) -> Void
     ) {
+        self.notifier = notifier
         self.fetchLabels = fetchLabels
         self.service = service
         self.stateStore = stateStore
@@ -502,12 +574,14 @@ final class FocusSessionStore: ObservableObject {
         self.activitySessionChanged = activitySessionChanged
         workspaceObserver.onAutomaticPause = { [weak self] reason in
             self?.pauseReasons.insert(reason)
-            self?.current?.pause()
+            self?.current?.pauseAutomatically()
         }
         // Resolving a cause never resumes: only the user does.
         workspaceObserver.onAutomaticResume = { [weak self] reason in
             self?.pauseReasons.remove(reason)
+            self?.current?.deliverNotice()
         }
+        notifier?.onAction = { [weak self] in self?.notificationAction($0, sessionID: $1) }
         workspaceObserver.start()
         // Posted synchronously on the main thread, so the pause is saved before the app exits.
         NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
@@ -519,6 +593,19 @@ final class FocusSessionStore: ObservableObject {
         current?.pause()
     }
 
+    private func notificationAction(_ action: FocusSessionAction, sessionID: UUID) {
+        guard hasRestored else {
+            launchAction = (action, sessionID)
+            return
+        }
+        // An ended session is completed in the window.
+        if current?.perform(action, sessionID: sessionID) == true, action == .end { focusPageRequested = true }
+    }
+
+    func endSessionFromMenu() {
+        if let sessionID = current?.currentSessionID { notificationAction(.end, sessionID: sessionID) }
+    }
+
     func recordLinked(_ sessionID: UUID, observedAt: Date) {
         models.values.forEach { $0.recordLinked(sessionID: sessionID, observedAt: observedAt) }
     }
@@ -526,6 +613,7 @@ final class FocusSessionStore: ObservableObject {
     func eraseAccountData(_ accountID: UUID) {
         models.removeValue(forKey: accountID)?.stopSaving()
         try? stateStore?.deleteAll(accountID: accountID)
+        notifier?.clear()
     }
 
     /// Follows sign-in state without a window: login restore, account or device changes and authentication failures.
@@ -545,6 +633,14 @@ final class FocusSessionStore: ObservableObject {
                 Task { await collector?.synchronizationAccountChanged(account) }
             }
             .store(in: &subscriptions)
+        // Restoring that ends at the login screen leaves nothing for a launch action to run on.
+        auth.$hasFinishedRestoringSession.combineLatest(auth.$account)
+            .sink { [weak self] finished, account in
+                guard finished, account == nil else { return }
+                self?.hasRestored = true
+                self?.launchAction = nil
+            }
+            .store(in: &subscriptions)
         Task { await auth.restoreSession() }
     }
 
@@ -553,10 +649,17 @@ final class FocusSessionStore: ObservableObject {
         next?.deviceID = deviceID
         if let account, let zone = TimeZone(identifier: account.timeZoneID) { next?.timeZone = zone }
         next?.restoreSavedSession()
-        guard next !== current else { return }
-        current?.detachActivitySession()
-        next?.attachActivitySession()
-        current = next
+        if next !== current {
+            current?.detachActivitySession()
+            next?.attachActivitySession()
+            current = next
+        }
+        if !hasRestored, deviceID != nil, next != nil {
+            hasRestored = true
+            if let launchAction { notificationAction(launchAction.action, sessionID: launchAction.sessionID) }
+            launchAction = nil
+        }
+        next?.deliverNotice()
     }
 
     private func model(for account: Account) -> FocusSessionViewModel {
@@ -571,7 +674,8 @@ final class FocusSessionStore: ObservableObject {
             wallClock: wallClock,
             activitySessionChanged: activitySessionChanged,
             isAutomaticPauseActive: { [weak self] in self?.pauseReasons.isEmpty == false },
-            authenticationFailed: { [weak self] in self?.authenticationFailed(account.id) }
+            authenticationFailed: { [weak self] in self?.authenticationFailed(account.id) },
+            notifier: notifier
         )
         models[account.id] = model
         return model
