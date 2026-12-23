@@ -172,7 +172,7 @@ public struct FocusSessionRecord: Equatable, Sendable, Identifiable {
 }
 
 /// A paused span `[startedAt, endedAt)` inside a focus session.
-public struct FocusSessionPause: Equatable, Sendable {
+public struct FocusSessionPause: Codable, Equatable, Sendable {
     public let startedAt: Date
     public let endedAt: Date
 
@@ -180,6 +180,68 @@ public struct FocusSessionPause: Equatable, Sendable {
         self.startedAt = startedAt
         self.endedAt = endedAt
     }
+}
+
+/// A focus session as this device keeps it until the server has stored its completion.
+public struct StoredFocusSession: Codable, Equatable, Sendable {
+    public enum Phase: String, Codable, Sendable { case running, paused, review }
+
+    /// The completion request being sent; a retry sends it unchanged.
+    public struct Completion: Codable, Equatable, Sendable {
+        public let endedAt: Date
+        public let workSeconds: Int
+        public let pauses: [FocusSessionPause]
+        public let labelID: UUID
+        public let description: String
+
+        public init(endedAt: Date, workSeconds: Int, pauses: [FocusSessionPause], labelID: UUID, description: String) {
+            self.endedAt = endedAt
+            self.workSeconds = workSeconds
+            self.pauses = pauses
+            self.labelID = labelID
+            self.description = description
+        }
+    }
+
+    public var accountID: UUID
+    public var deviceID: UUID
+    public var sessionID: UUID
+    public var startedAt: Date
+    public var targetSeconds: Int
+    public var phase: Phase
+    public var workSeconds: TimeInterval
+    public var pauses: [FocusSessionPause]
+    public var pausedAt: Date?
+    public var endedAt: Date?
+    public var lastRunningAt: Date
+    public var lastObservedAt: Date?
+    public var completion: Completion?
+
+    public init(accountID: UUID, deviceID: UUID, sessionID: UUID, startedAt: Date, targetSeconds: Int, phase: Phase,
+                workSeconds: TimeInterval, pauses: [FocusSessionPause], pausedAt: Date?, endedAt: Date?,
+                lastRunningAt: Date, lastObservedAt: Date?, completion: Completion?) {
+        self.accountID = accountID
+        self.deviceID = deviceID
+        self.sessionID = sessionID
+        self.startedAt = startedAt
+        self.targetSeconds = targetSeconds
+        self.phase = phase
+        self.workSeconds = workSeconds
+        self.pauses = pauses
+        self.pausedAt = pausedAt
+        self.endedAt = endedAt
+        self.lastRunningAt = lastRunningAt
+        self.lastObservedAt = lastObservedAt
+        self.completion = completion
+    }
+}
+
+/// Synchronous so that a session is saved before the app terminates or a request is sent.
+public protocol FocusSessionStateStoring: Sendable {
+    func load(accountID: UUID, deviceID: UUID) throws -> StoredFocusSession?
+    func save(_ session: StoredFocusSession) throws
+    func delete(accountID: UUID, deviceID: UUID) throws
+    func deleteAll(accountID: UUID) throws
 }
 
 public protocol FocusSessionServing: Sendable {

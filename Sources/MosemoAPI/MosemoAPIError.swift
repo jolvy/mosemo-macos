@@ -3,6 +3,8 @@ import Foundation
 public enum MosemoAPIError: Error, Equatable, Sendable {
     case focusSessionNotFound
     case focusSessionConflict
+    /// `LABEL_NOT_AVAILABLE` (404) on a focus session completion.
+    case labelNotAvailable
     case authenticationRequired
     case invalidAuthorizationCode
     /// Token exchange refused with HTTP 403 `AUTH_ACCOUNT_DELETION_PENDING`.

@@ -2731,6 +2731,32 @@ extension MosemoAPITests {
         XCTAssertEqual((unpaused["pauses"] as? [Any])?.count, 0)
     }
 
+    func testFocusSessionCompletionRejectionsAreToldApartByErrorStatus() async throws {
+        let cases: [(Int, String, MosemoAPIError)] = [
+            (422, "INVALID_ARGUMENT", .validationFailed),
+            (404, "FOCUS_SESSION_NOT_FOUND", .focusSessionNotFound),
+            (404, "LABEL_NOT_AVAILABLE", .labelNotAvailable),
+            (404, "ACTIVITY_DEVICE_NOT_FOUND", .unexpectedResponse(statusCode: 404)),
+            (409, "FOCUS_SESSION_CONFLICT", .focusSessionConflict),
+            (409, "OTHER", .unexpectedResponse(statusCode: 409)),
+        ]
+        for (status, code, expected) in cases {
+            let store = MemoryAccessTokenStore()
+            await store.save(.init(value: "token", expiresAt: now.addingTimeInterval(60)))
+            let transport = RecordingClientTransport { _, _, _, _ in
+                let body = #"{"error":{"code":\#(status),"status":"\#(code)","message":"rejected","details":[]}}"#
+                return (HTTPResponse(status: .init(code: status), headerFields: [.contentType: "application/json"]), HTTPBody(body))
+            }
+            let client = makeTransportClient(tokenStore: store, transport: transport)
+            do {
+                _ = try await client.completeFocusSession(id: UUID(), endedAt: .now, workSeconds: 1, pauses: [], labelID: UUID(), description: "")
+                XCTFail("expected \(code)")
+            } catch {
+                XCTAssertEqual(error as? MosemoAPIError, expected, code)
+            }
+        }
+    }
+
     func testFocusSessionLiveServerLifecycleAndActivityLink() async throws {
         guard let path = ProcessInfo.processInfo.environment["MOSEMO_FOCUS_E2E_FIXTURE"] else { throw XCTSkip("Requires disposable focus-session API fixture") }
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as? [String: String])

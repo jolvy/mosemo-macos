@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 import MosemoAPI
@@ -22,6 +23,7 @@ final class FocusSessionViewModel: ObservableObject {
     }
     @Published private(set) var isSaving = false
     @Published private(set) var persistenceError: String?
+    @Published private(set) var recoveryError: String?
     @Published private(set) var history: [FocusSessionRecord] = []
     @Published private(set) var historyError: String?
     @Published var historyDate: Date = .now
@@ -46,13 +48,27 @@ final class FocusSessionViewModel: ObservableObject {
     private var pauses: [FocusSessionPause] = []
     private var pausedAt: Date?
     private var pendingStart: (id: UUID, startedAt: Date, target: Int)?
-    private var pendingCompletion: (id: UUID, endedAt: Date, seconds: Int, pauses: [FocusSessionPause], labelID: UUID, description: String)?
+    private var pendingCompletion: StoredFocusSession.Completion?
+    private var sessionDeviceID: UUID?
+    private var sessionStartedAt: Date?
+    private var lastObservedAt: Date?
+    private var lastSavedClock: TimeInterval = 0
+    private var restoredDevices: Set<UUID> = []
+    private var stateStore: (any FocusSessionStateStoring)?
+    private let accountID: UUID?
+    /// The server's limit, counted as it counts: in Unicode scalars.
+    private static let descriptionLimit = 10_000
     var persistsSessions: Bool { service != nil }
     var canEditInputs: Bool { !isSaving && pendingCompletion == nil && pendingStart == nil }
 
     @Published var timeInput = "00:00:00"
     @Published var selectedLabelID: UUID?
-    @Published var description = ""
+    @Published var description = "" {
+        didSet {
+            guard description.unicodeScalars.count > Self.descriptionLimit else { return }
+            description = String(String.UnicodeScalarView(description.unicodeScalars.prefix(Self.descriptionLimit)))
+        }
+    }
     @Published private(set) var labels: [LabelCatalogEntry] = []
     @Published private(set) var isLoadingLabels = false
     @Published private(set) var labelError: String?
@@ -70,6 +86,8 @@ final class FocusSessionViewModel: ObservableObject {
         fetchLabels: @escaping @Sendable () async throws -> [LabelCatalogEntry],
         clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         service: (any FocusSessionServing)? = nil,
+        accountID: UUID? = nil,
+        stateStore: (any FocusSessionStateStoring)? = nil,
         deviceID: UUID? = nil,
         timeZone: TimeZone = .current,
         wallClock: @escaping () -> Date = { .now },
@@ -78,6 +96,8 @@ final class FocusSessionViewModel: ObservableObject {
         authenticationFailed: @escaping @MainActor () -> Void = {}
     ) {
         self.service = service
+        self.accountID = accountID
+        self.stateStore = stateStore
         self.deviceID = deviceID
         self.timeZone = timeZone
         self.wallClock = wallClock
@@ -163,11 +183,14 @@ final class FocusSessionViewModel: ObservableObject {
             let record = try await service.startFocusSession(id: request.id, deviceID: deviceID, startedAt: request.startedAt, targetSeconds: request.target)
             guard record.id == request.id else { throw MosemoAPIError.unexpectedResponse(statusCode: 201) }
             sessionID = record.id
+            sessionDeviceID = deviceID
+            sessionStartedAt = request.startedAt
             timeInput = Self.format(TimeInterval(request.target))
             pendingStart = nil
             persistenceError = nil
             // A detached model belongs to a signed-out account, which is itself a pause cause.
             start(paused: !isAttached || isAutomaticPauseActive())
+            persist()
         } catch {
             persistenceError = "세션을 시작하지 못했습니다. 시작을 눌러 다시 시도해주세요."
             if lifecycleGeneration == expectedGeneration { handleAuthentication(error) }
@@ -177,33 +200,132 @@ final class FocusSessionViewModel: ObservableObject {
     func completePersisted() async {
         guard canComplete else { return }
         guard let service else { complete(); return }
-        if pendingCompletion == nil, let sessionID, let endedDate, let selectedLabelID {
-            pendingCompletion = (sessionID, endedDate, Int(workSeconds.rounded(.down)), pauses.filter { $0.endedAt > $0.startedAt }, selectedLabelID, description)
+        if pendingCompletion == nil, let endedDate, let selectedLabelID {
+            pendingCompletion = .init(endedAt: endedDate, workSeconds: Int(workSeconds.rounded(.down)), pauses: pauses.filter { $0.endedAt > $0.startedAt }, labelID: selectedLabelID, description: description)
+            persist()
         }
-        guard let request = pendingCompletion else { return }
+        guard let sessionID, let request = pendingCompletion else { return }
         let expectedGeneration = lifecycleGeneration
         isSaving = true
         defer { isSaving = false }
         do {
-            let record = try await service.completeFocusSession(id: request.id, endedAt: request.endedAt, workSeconds: request.seconds, pauses: request.pauses, labelID: request.labelID, description: request.description)
+            let record = try await service.completeFocusSession(id: sessionID, endedAt: request.endedAt, workSeconds: request.workSeconds, pauses: request.pauses, labelID: request.labelID, description: request.description)
             guard lifecycleGeneration == expectedGeneration, isAttached else { return }
-            guard record.id == request.id, record.endedAt != nil, record.labelID == request.labelID else { throw MosemoAPIError.unexpectedResponse(statusCode: 200) }
+            guard record.id == sessionID, record.endedAt != nil, record.labelID == request.labelID else { throw MosemoAPIError.unexpectedResponse(statusCode: 200) }
             historyDate = record.startedAt
             automaticHistoryDate = record.startedAt
             history.removeAll { $0.id == record.id }
             history.insert(record, at: 0)
-            pendingCompletion = nil
             persistenceError = nil
             let label = labels.first { $0.id == request.labelID } ?? LabelCatalogEntry(id: request.labelID, displayName: labelName(for: request.labelID), archivedAt: .now)
-            prepareNextSession(label: label, seconds: TimeInterval(record.workSeconds ?? request.seconds), description: request.description)
+            prepareNextSession(label: label, seconds: TimeInterval(record.workSeconds ?? request.workSeconds), description: request.description)
             await loadHistory()
         } catch {
             guard lifecycleGeneration == expectedGeneration, isAttached else { return }
-            // Retain the exact body for a safe retry after an ambiguous network failure.
-            persistenceError = "기록을 저장하지 못했습니다. 완료를 눌러 같은 기록으로 다시 시도해주세요."
-            if let apiError = error as? MosemoAPIError, [.validationFailed, .focusSessionNotFound].contains(apiError) { pendingCompletion = nil }
-            handleAuthentication(error)
+            switch error as? MosemoAPIError {
+            case .validationFailed, .focusSessionNotFound, .focusSessionConflict:
+                // The same request can never succeed.
+                discardSession()
+            case .labelNotAvailable:
+                pendingCompletion = nil
+                selectedLabelID = nil
+                persistenceError = "선택한 라벨을 사용할 수 없습니다. 라벨을 다시 선택해주세요."
+                persist()
+                await loadLabels()
+            default:
+                // Retain the exact body for a safe retry after an ambiguous network failure.
+                persistenceError = "기록을 저장하지 못했습니다. 완료를 눌러 같은 기록으로 다시 시도해주세요."
+                handleAuthentication(error)
+            }
         }
+    }
+
+    /// Brings back the session this device saved for the account: paused, or waiting for its label.
+    func restoreSavedSession() {
+        guard let stateStore, let accountID, let deviceID, phase == .ready, !isSaving, pendingStart == nil,
+              !restoredDevices.contains(deviceID) else { return }
+        do {
+            let saved = try stateStore.load(accountID: accountID, deviceID: deviceID)
+            restoredDevices.insert(deviceID)
+            recoveryError = nil
+            if let saved { restore(saved) }
+        } catch {
+            recoveryError = "저장된 집중 세션을 복구하지 못했습니다."
+        }
+    }
+
+    private func restore(_ saved: StoredFocusSession) {
+        sessionID = saved.sessionID
+        sessionDeviceID = saved.deviceID
+        sessionStartedAt = saved.startedAt
+        targetSeconds = TimeInterval(saved.targetSeconds)
+        timeInput = Self.format(targetSeconds)
+        accumulatedSeconds = saved.workSeconds
+        workSeconds = saved.workSeconds
+        pauses = saved.pauses
+        lastObservedAt = saved.lastObservedAt
+        if let completion = saved.completion {
+            pendingCompletion = completion
+            selectedLabelID = completion.labelID
+            description = completion.description
+        }
+        // The server refuses a session that stops before an observation linked to it.
+        let lastAlive = saved.pausedAt ?? saved.lastRunningAt
+        let stoppedAt = max(lastAlive, saved.lastObservedAt ?? lastAlive)
+        if saved.phase == .review || (saved.targetSeconds > 0 && saved.workSeconds >= targetSeconds) {
+            endedDate = saved.endedAt ?? stoppedAt
+            phase = .review
+        } else {
+            pausedAt = stoppedAt
+            phase = .paused
+        }
+        persist()
+    }
+
+    /// Saved before the linked record is queued, so that a restored pause cannot start before it.
+    func recordLinked(sessionID: UUID, observedAt: Date) {
+        guard sessionID == self.sessionID else { return }
+        lastObservedAt = max(observedAt, lastObservedAt ?? observedAt)
+        persist()
+    }
+
+    /// Account deletion: this model must not save its session again.
+    func stopSaving() { stateStore = nil }
+
+    private func persist() {
+        guard let stateStore, let accountID, let sessionID, let sessionDeviceID, let sessionStartedAt else { return }
+        let storedPhase: StoredFocusSession.Phase
+        var work = workSeconds
+        switch phase {
+        case .ready: return
+        case .running:
+            storedPhase = .running
+            if let startedAt { work = accumulatedSeconds + max(0, clock() - startedAt) }
+            if targetSeconds > 0 { work = min(work, targetSeconds) }
+        case .paused: storedPhase = .paused
+        case .review: storedPhase = .review
+        }
+        lastSavedClock = clock()
+        try? stateStore.save(StoredFocusSession(
+            accountID: accountID, deviceID: sessionDeviceID, sessionID: sessionID, startedAt: sessionStartedAt,
+            targetSeconds: Int(targetSeconds), phase: storedPhase, workSeconds: work, pauses: pauses,
+            pausedAt: phase == .paused ? pausedAt : nil, endedAt: endedDate, lastRunningAt: wallClock(),
+            lastObservedAt: lastObservedAt, completion: pendingCompletion))
+    }
+
+    private func deleteSaved() {
+        guard let accountID, let sessionDeviceID else { return }
+        try? stateStore?.delete(accountID: accountID, deviceID: sessionDeviceID)
+    }
+
+    private func discardSession() {
+        deleteSaved()
+        clearTimer()
+        persistenceError = nil
+        selectedLabelID = nil
+        description = ""
+        lastCompleted = nil
+        phase = .ready
     }
 
     func detachActivitySession() {
@@ -244,6 +366,10 @@ final class FocusSessionViewModel: ObservableObject {
             self.startedAt = nil
             endedDate = wallClock()
             phase = .review
+            persist()
+        } else if clock() - lastSavedClock >= 4.5 {
+            // Under five seconds even when a 0.25 second tick comes late.
+            persist()
         }
     }
 
@@ -256,6 +382,7 @@ final class FocusSessionViewModel: ObservableObject {
         phase = .paused
         // Read after the phase unlinks the session, so no linked observation falls inside the pause.
         pausedAt = wallClock()
+        persist()
     }
 
     func resume() {
@@ -264,6 +391,7 @@ final class FocusSessionViewModel: ObservableObject {
         pausedAt = nil
         startedAt = clock()
         phase = .running
+        persist()
     }
 
     func end() {
@@ -274,6 +402,7 @@ final class FocusSessionViewModel: ObservableObject {
         // A session ended while paused ends where that last pause began.
         endedDate = endedDate ?? pausedAt ?? wallClock()
         phase = .review
+        persist()
     }
 
     func reset() {
@@ -293,6 +422,7 @@ final class FocusSessionViewModel: ObservableObject {
 
     private func prepareNextSession(label: LabelCatalogEntry, seconds: TimeInterval, description: String) {
         lastCompleted = CompletedSession(seconds: seconds, label: label, description: description)
+        deleteSaved()
         clearTimer()
         self.description = ""
         selectedLabelID = labels.contains { $0.id == label.id } ? label.id : nil
@@ -306,6 +436,9 @@ final class FocusSessionViewModel: ObservableObject {
         workSeconds = 0
         startedAt = nil
         sessionID = nil
+        sessionDeviceID = nil
+        sessionStartedAt = nil
+        lastObservedAt = nil
         endedDate = nil
         pauses = []
         pausedAt = nil
@@ -330,11 +463,19 @@ final class FocusSessionViewModel: ObservableObject {
     }
 }
 
+struct UnavailableFocusSessionStateStore: FocusSessionStateStoring {
+    func load(accountID: UUID, deviceID: UUID) throws -> StoredFocusSession? { throw CocoaError(.fileReadUnknown) }
+    func save(_ session: StoredFocusSession) throws { throw CocoaError(.fileWriteUnknown) }
+    func delete(accountID: UUID, deviceID: UUID) throws { throw CocoaError(.fileWriteUnknown) }
+    func deleteAll(accountID: UUID) throws { throw CocoaError(.fileWriteUnknown) }
+}
+
 /// Keeps focus sessions for the app's lifetime, one per account, so that closing the window does not stop one.
 @MainActor
 final class FocusSessionStore: ObservableObject {
     @Published private(set) var current: FocusSessionViewModel?
     private var models: [UUID: FocusSessionViewModel] = [:]
+    private let stateStore: (any FocusSessionStateStoring)?
     private var pauseReasons: Set<String> = []
     private var subscriptions: Set<AnyCancellable> = []
     private var authenticationFailed: @MainActor (UUID) -> Void = { _ in }
@@ -348,12 +489,14 @@ final class FocusSessionStore: ObservableObject {
     init(
         fetchLabels: @escaping @Sendable () async throws -> [LabelCatalogEntry],
         service: (any FocusSessionServing)?,
+        stateStore: (any FocusSessionStateStoring)? = nil,
         clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         wallClock: @escaping () -> Date = { .now },
         activitySessionChanged: @escaping @MainActor (UUID?) -> Void
     ) {
         self.fetchLabels = fetchLabels
         self.service = service
+        self.stateStore = stateStore
         self.clock = clock
         self.wallClock = wallClock
         self.activitySessionChanged = activitySessionChanged
@@ -366,11 +509,32 @@ final class FocusSessionStore: ObservableObject {
             self?.pauseReasons.remove(reason)
         }
         workspaceObserver.start()
+        // Posted synchronously on the main thread, so the pause is saved before the app exits.
+        NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.applicationWillTerminate() } }
+            .store(in: &subscriptions)
+    }
+
+    func applicationWillTerminate() {
+        current?.pause()
+    }
+
+    func recordLinked(_ sessionID: UUID, observedAt: Date) {
+        models.values.forEach { $0.recordLinked(sessionID: sessionID, observedAt: observedAt) }
+    }
+
+    func eraseAccountData(_ accountID: UUID) {
+        models.removeValue(forKey: accountID)?.stopSaving()
+        try? stateStore?.deleteAll(accountID: accountID)
     }
 
     /// Follows sign-in state without a window: login restore, account or device changes and authentication failures.
     func observe(auth: AuthCoordinator, collector: CollectorViewModel) {
         authenticationFailed = { [weak auth] in auth?.timelineAuthenticationFailed(for: $0) }
+        collector.focusRecordLinked = { [weak self] in self?.recordLinked($0, observedAt: $1) }
+        auth.accountDeletions
+            .sink { [weak self] in self?.eraseAccountData($0) }
+            .store(in: &subscriptions)
         collector.activityAuthenticationFailures
             .sink { [weak self] in self?.authenticationFailed($0) }
             .store(in: &subscriptions)
@@ -388,6 +552,7 @@ final class FocusSessionStore: ObservableObject {
         let next = account.map(model(for:))
         next?.deviceID = deviceID
         if let account, let zone = TimeZone(identifier: account.timeZoneID) { next?.timeZone = zone }
+        next?.restoreSavedSession()
         guard next !== current else { return }
         current?.detachActivitySession()
         next?.attachActivitySession()
@@ -400,6 +565,8 @@ final class FocusSessionStore: ObservableObject {
             fetchLabels: fetchLabels,
             clock: clock,
             service: service,
+            accountID: account.id,
+            stateStore: stateStore,
             timeZone: TimeZone(identifier: account.timeZoneID) ?? .current,
             wallClock: wallClock,
             activitySessionChanged: activitySessionChanged,

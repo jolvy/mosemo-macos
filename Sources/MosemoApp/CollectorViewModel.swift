@@ -188,6 +188,7 @@ final class CollectorViewModel: ObservableObject {
         synchronization = OfflineActivityCoordinator(queue: queue, client: client,
             deviceStateStore: deviceStateStore,
             batchClock: batchClock,
+            onFocusRecordLinked: { [weak self] in self?.focusRecordLinked?($0, $1) },
             onAuthenticationFailure: { [weak self] accountID in self?.activityAuthenticationFailures.send(accountID) },
             onStorageFailure: { [weak self] in
                 self?.handleActivityStorageFailure()
@@ -200,6 +201,9 @@ final class CollectorViewModel: ObservableObject {
                 }
             }
     }
+
+    /// Called for each record linked to a focus session, before it is queued.
+    var focusRecordLinked: (@MainActor (UUID, Date) -> Void)?
 
     func focusSessionChanged(_ sessionID: UUID?) {
         synchronization?.focusSessionID = sessionID

@@ -951,7 +951,9 @@ extension OfflineActivityCoordinatorTests {
         let queue = try EncryptedActivityQueue(databaseURL: directory.appendingPathComponent("queue.sqlite"), keyStore: QueueTestKeyStore())
         let client = QueueTestClient()
         var focusNow = Date.now
-        let coordinator = OfflineActivityCoordinator(queue: queue, client: client, deviceStateStore: QueueTestDeviceStore(deviceID: device), batchClock: { .now.addingTimeInterval(ActivityBatchPolicy.maximumWait) }, focusClock: { focusNow }, onStatus: { _, _ in })
+        struct Linked: Equatable { let sessionID: UUID; let observedAt: Date }
+        var linked: [Linked] = []
+        let coordinator = OfflineActivityCoordinator(queue: queue, client: client, deviceStateStore: QueueTestDeviceStore(deviceID: device), batchClock: { .now.addingTimeInterval(ActivityBatchPolicy.maximumWait) }, focusClock: { focusNow }, onFocusRecordLinked: { linked.append(.init(sessionID: $0, observedAt: $1)) }, onStatus: { _, _ in })
         await coordinator.activate(account)
         coordinator.focusSessionID = focusID
         let observedBeforePause = focusNow.addingTimeInterval(1)
@@ -959,6 +961,8 @@ extension OfflineActivityCoordinatorTests {
         coordinator.focusSessionID = nil
         coordinator.record(makeActivityEvent(appBundleID: "com.example.focus", occurredAt: observedBeforePause), browserContext: nil)
         coordinator.record(makeActivityEvent(appBundleID: "com.example.paused", occurredAt: focusNow.addingTimeInterval(1)), browserContext: nil)
+        // Reported before the queue write runs.
+        XCTAssertEqual(linked, [.init(sessionID: focusID, observedAt: observedBeforePause)])
         for _ in 0..<100 {
             if await client.records().count == 2 { break }
             try await Task.sleep(for: .milliseconds(10))
