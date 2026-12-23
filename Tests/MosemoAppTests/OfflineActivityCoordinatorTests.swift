@@ -921,6 +921,27 @@ private actor FailingQueueTestKeyStore: ActivityQueueKeyStoring {
 
 @MainActor
 extension OfflineActivityCoordinatorTests {
+    func testReactivatingTheSameAccountKeepsTheFocusSessionLink() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let account = Account(id: UUID(), provider: .kakao, createdAt: .now, lastAuthenticatedAt: .now, timeZoneID: "Asia/Seoul")
+        let focusID = UUID()
+        let queue = try EncryptedActivityQueue(databaseURL: directory.appendingPathComponent("queue.sqlite"), keyStore: QueueTestKeyStore())
+        let client = QueueTestClient()
+        let coordinator = OfflineActivityCoordinator(queue: queue, client: client, deviceStateStore: QueueTestDeviceStore(deviceID: UUID()), batchClock: { .now.addingTimeInterval(ActivityBatchPolicy.maximumWait) }, onStatus: { _, _ in })
+        await coordinator.activate(account)
+        coordinator.focusSessionID = focusID
+        await coordinator.activate(account)
+        coordinator.record(makeActivityEvent(appBundleID: "com.example.focus", occurredAt: .now.addingTimeInterval(1)), browserContext: nil)
+        for _ in 0..<100 {
+            if await client.records().count == 1 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let records = await client.records()
+        guard case .observation(let observation) = records.first else { return XCTFail("Expected observation") }
+        XCTAssertEqual(observation.focusSessionID, focusID)
+    }
+
     func testSessionIDIsCapturedWhenObservationArrivesBeforeAsynchronousQueueWrite() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

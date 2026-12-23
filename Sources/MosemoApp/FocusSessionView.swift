@@ -37,6 +37,7 @@ struct FocusSessionView: View {
             .padding(24)
         }
         .environment(\.timeZone, model.displayTimeZone)
+        .onAppear { model.showTodayUnlessDatePicked() }
         .task { await model.loadLabels() }
         .task(id: model.historyDate) { await model.loadHistory() }
     }
@@ -81,7 +82,7 @@ struct FocusSessionView: View {
                     Button("일시중지", action: model.pause).accessibilityIdentifier("focus-pause")
                     Button("종료", action: model.end).accessibilityIdentifier("focus-end")
                 case .paused:
-                    Button("재개", action: model.resume).buttonStyle(.borderedProminent)
+                    Button("이어가기", action: model.resume).buttonStyle(.borderedProminent)
                         .accessibilityIdentifier("focus-resume")
                     Button("종료", action: model.end).accessibilityIdentifier("focus-end")
                 case .review:

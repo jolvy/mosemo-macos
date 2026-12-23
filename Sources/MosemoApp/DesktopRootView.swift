@@ -7,6 +7,7 @@ import SwiftUI
 struct DesktopRootView: View {
     @ObservedObject var model: CollectorViewModel
     @ObservedObject var auth: AuthCoordinator
+    @ObservedObject var focusSessions: FocusSessionStore
     let timelineClient: LiveMosemoAPIClient?
     let reviewReader: (any LabelReviewReading)?
     @Binding var onboardingCompleted: Bool
@@ -17,17 +18,14 @@ struct DesktopRootView: View {
                 ProgressView("로그인 상태를 확인하는 중입니다…")
                     .controlSize(.large)
             } else if onboardingCompleted, let account = auth.account,
-                      let timelineClient, let reviewReader {
+                      let timelineClient, let reviewReader, let focusModel = focusSessions.current {
                 MainWorkspaceView(
                     account: account,
                     timelineFetcher: timelineClient,
                     reviewFetcher: LiveLabelReviewFetcher(reader: reviewReader),
                     reviewWriter: timelineClient,
-                    focusLabelReader: reviewReader,
-                    focusService: timelineClient,
+                    focusModel: focusModel,
                     agentService: timelineClient,
-                    focusDeviceID: auth.registeredDeviceID,
-                    focusActivityChanged: model.focusSessionChanged,
                     signOut: auth.signOut,
                     deleteAccount: auth.requestAccountDeletion,
                     accountDeletionInProgress: auth.isDeletingAccount,
@@ -60,15 +58,6 @@ struct DesktopRootView: View {
                     onboardingCompleted = true
                 }
             }
-        }
-        .onReceive(model.activityAuthenticationFailures) { accountID in
-            auth.timelineAuthenticationFailed(for: accountID)
-        }
-        .task {
-            await auth.restoreSession()
-        }
-        .task(id: "\(auth.account?.id.uuidString ?? ""):\(auth.registeredDeviceID?.uuidString ?? "")") {
-            await model.synchronizationAccountChanged(auth.account)
         }
     }
 }
@@ -103,7 +92,7 @@ struct MainWorkspaceView: View {
     @StateObject private var timelineModel: TimelineViewModel
     @StateObject private var reviewModel: LabelReviewViewModel
     @StateObject private var chatModel: ActivityChatViewModel
-    @StateObject private var focusModel: FocusSessionViewModel
+    private let focusModel: FocusSessionViewModel
 
     private let accountID: UUID
     private let acceptedActivityUploads: AnyPublisher<UUID, Never>
@@ -118,11 +107,8 @@ struct MainWorkspaceView: View {
         timelineFetcher: any TimelineFetching,
         reviewFetcher: any LabelReviewFetching,
         reviewWriter: any LabelConfirmationWriting,
-        focusLabelReader: (any LabelReviewReading)? = nil,
-        focusService: (any FocusSessionServing)? = nil,
+        focusModel: FocusSessionViewModel,
         agentService: (any ActivityAgentServing)? = nil,
-        focusDeviceID: UUID? = nil,
-        focusActivityChanged: @escaping @MainActor (UUID?) -> Void = { _ in },
         signOut: (() -> Void)?,
         deleteAccount: (() -> Void)? = nil,
         accountDeletionInProgress: Bool = false,
@@ -146,17 +132,7 @@ struct MainWorkspaceView: View {
             _selectedPage = State(initialValue: .focusSession)
         }
         #endif
-        _focusModel = StateObject(wrappedValue: FocusSessionViewModel(
-            fetchLabels: {
-                guard let focusLabelReader else { return [] }
-                return try await focusLabelReader.listLabels()
-            },
-            service: focusService,
-            deviceID: focusDeviceID,
-            timeZone: TimeZone(identifier: account.timeZoneID) ?? .current,
-            activitySessionChanged: focusActivityChanged,
-            authenticationFailed: authenticationFailed
-        ))
+        self.focusModel = focusModel
         _chatModel = StateObject(wrappedValue: ActivityChatViewModel(
             service: agentService ?? UnavailableActivityAgent(),
             authenticationFailed: authenticationFailed
@@ -197,11 +173,6 @@ struct MainWorkspaceView: View {
             .background(Color(nsColor: .windowBackgroundColor))
         }
         .frame(minWidth: selectedPage == .focusSession ? 900 : 720, minHeight: 520)
-        .onAppear { focusModel.attachActivitySession() }
-        .onDisappear { focusModel.detachActivitySession() }
-        .onReceive(Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()) { _ in
-            focusModel.tick()
-        }
         .onReceive(acceptedActivityUploads) { uploadedAccountID in
             guard uploadedAccountID == accountID else { return }
             Task { await timelineModel.activityUploaded() }

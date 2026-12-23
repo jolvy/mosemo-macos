@@ -291,7 +291,7 @@ private struct DeletionFixture {
     }
 }
 
-private actor CallLog {
+actor CallLog {
     private(set) var entries: [String] = []
     func append(_ entry: String) { entries.append(entry) }
 }
@@ -301,7 +301,7 @@ private actor SleepRecorder {
     func append(_ value: TimeInterval) { values.append(value) }
 }
 
-private actor AuthClient: MosemoAPIClient {
+actor AuthClient: MosemoAPIClient {
     func fetch(day: TimelineDate, timeZoneID: String) async throws -> TimelineDay {
         fatalError("Not used by AuthCoordinator lifecycle tests")
     }
@@ -374,7 +374,7 @@ private actor AuthClient: MosemoAPIClient {
     }
 }
 
-private actor MemoryDeviceRegistrationStateStore: DeviceRegistrationStateStoring {
+actor MemoryDeviceRegistrationStateStore: DeviceRegistrationStateStoring {
     private var states: [UUID: DeviceRegistrationState] = [:]
     private let log: CallLog?
 

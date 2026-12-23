@@ -2708,7 +2708,9 @@ extension MosemoAPITests {
         XCTAssertNil(started.endedAt)
         XCTAssertNil(started.workSeconds)
         XCTAssertNil(started.labelID)
-        let finished = try await client.completeFocusSession(id: id, endedAt: now.addingTimeInterval(1200), workSeconds: 1100, labelID: labelID, description: "")
+        let pause = FocusSessionPause(startedAt: now.addingTimeInterval(60), endedAt: now.addingTimeInterval(120))
+        let finished = try await client.completeFocusSession(id: id, endedAt: now.addingTimeInterval(1200), workSeconds: 1100, pauses: [pause], labelID: labelID, description: "")
+        _ = try await client.completeFocusSession(id: id, endedAt: now.addingTimeInterval(1200), workSeconds: 1100, pauses: [], labelID: labelID, description: "")
         XCTAssertEqual(finished.labelID, labelID)
         XCTAssertEqual(finished.workSeconds, 1100)
         let history = try await client.listFocusSessions(date: TimelineDate(year: 2026, month: 10, day: 7))
@@ -2723,6 +2725,10 @@ extension MosemoAPITests {
         XCTAssertEqual(body["workSeconds"] as? Int, 1100)
         XCTAssertEqual(body["labelId"] as? String, labelID.uuidString)
         XCTAssertEqual(body["description"] as? String, "")
+        let sentPause = try XCTUnwrap((body["pauses"] as? [[String: String]])?.first)
+        XCTAssertEqual(Set(sentPause.keys), ["startedAt", "endedAt"])
+        let unpaused = try XCTUnwrap(JSONSerialization.jsonObject(with: requests[2].body) as? [String: Any])
+        XCTAssertEqual((unpaused["pauses"] as? [Any])?.count, 0)
     }
 
     func testFocusSessionLiveServerLifecycleAndActivityLink() async throws {
@@ -2746,7 +2752,7 @@ extension MosemoAPITests {
         let metadata = ActivityRecordMetadata(deviceRegistrationID: deviceID, eventID: UUID(), sequence: 1, observedAt: start.addingTimeInterval(10), timezoneID: "Asia/Seoul", utcOffsetMinutes: 540)
         let activity = ActivityRecord.observation(.init(metadata: metadata, context: .opaque, focusSessionID: id))
         _ = try await client.createActivity(activity)
-        let finished = try await client.completeFocusSession(id: id, endedAt: start.addingTimeInterval(120), workSeconds: 100, labelID: labelID, description: "Swift client end-to-end")
+        let finished = try await client.completeFocusSession(id: id, endedAt: start.addingTimeInterval(120), workSeconds: 100, pauses: [], labelID: labelID, description: "Swift client end-to-end")
         XCTAssertEqual(finished.workSeconds, 100)
         _ = try await client.createActivity(activity)
         let history = try await client.listFocusSessions(date: TimelineDate(start, timeZone: TimeZone(identifier: "Asia/Seoul")!))
