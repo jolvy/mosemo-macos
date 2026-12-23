@@ -21,6 +21,7 @@ final class OfflineActivityCoordinator {
         var endedAt: Date?
     }
     private var focusWindows: [FocusWindow] = []
+    private let onFocusRecordLinked: @MainActor (UUID, Date) -> Void
     private let focusClock: @MainActor () -> Date
 
     // Resolve at observation time: browser enrichment may arrive after pause/end.
@@ -91,6 +92,7 @@ final class OfflineActivityCoordinator {
          makeBatchID: @escaping @Sendable () -> UUID = { UUID() },
          sleepBeforeBatch: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) },
          focusClock: @escaping @MainActor () -> Date = { .now },
+         onFocusRecordLinked: @escaping @MainActor (UUID, Date) -> Void = { _, _ in },
          sleepBeforeRetry: @escaping @Sendable (TimeInterval) async -> Void = { seconds in
              try? await Task.sleep(for: .seconds(seconds))
          },
@@ -104,6 +106,7 @@ final class OfflineActivityCoordinator {
         self.sleepBeforeBatch = sleepBeforeBatch
         self.onAuthenticationFailure = onAuthenticationFailure
         self.focusClock = focusClock
+        self.onFocusRecordLinked = onFocusRecordLinked
         self.queue = queue
         self.client = client
         self.deviceStateStore = deviceStateStore
@@ -260,6 +263,8 @@ final class OfflineActivityCoordinator {
         payload: PendingPayload
     ) {
         let timezone = TimeZone.current
+        let focusSessionID = focusSession(at: observedAt)
+        if let focusSessionID { onFocusRecordLinked(focusSessionID, observedAt) }
         pendingWrites.append(PendingWrite(
             accountID: accountID,
             deviceID: deviceID,
@@ -267,7 +272,7 @@ final class OfflineActivityCoordinator {
             observedAt: observedAt,
             timezoneID: timezone.identifier,
             utcOffsetMinutes: timezone.secondsFromGMT(for: observedAt) / 60,
-            focusSessionID: focusSession(at: observedAt),
+            focusSessionID: focusSessionID,
             payload: payload
         ))
         startWriterIfNeeded()

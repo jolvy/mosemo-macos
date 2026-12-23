@@ -36,6 +36,12 @@ private final class SQLiteDatabase: @unchecked Sendable {
                     device_id TEXT,
                     pending_idempotency_key TEXT
                 );
+                CREATE TABLE IF NOT EXISTS focus_sessions (
+                    account_id TEXT NOT NULL,
+                    device_id TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    PRIMARY KEY (account_id, device_id)
+                );
                 """
             )
         } catch {
@@ -177,6 +183,60 @@ private final class SQLiteDatabase: @unchecked Sendable {
         }
     }
 
+    func loadFocusSession(accountID: UUID, deviceID: UUID) throws -> StoredFocusSession? {
+        try withLock {
+            let statement = try prepare(
+                "SELECT state FROM focus_sessions WHERE account_id = ? AND device_id = ?"
+            )
+            defer { sqlite3_finalize(statement) }
+            try bind(accountID.uuidString.lowercased(), to: statement, at: 1)
+            try bind(deviceID.uuidString.lowercased(), to: statement, at: 2)
+
+            switch sqlite3_step(statement) {
+            case SQLITE_DONE:
+                return nil
+            case SQLITE_ROW:
+                guard let pointer = sqlite3_column_text(statement, 0) else {
+                    throw MosemoAPIError.credentialStorageFailed
+                }
+                return try JSONDecoder().decode(StoredFocusSession.self, from: Data(String(cString: pointer).utf8))
+            default:
+                throw MosemoAPIError.credentialStorageFailed
+            }
+        }
+    }
+
+    func saveFocusSession(_ session: StoredFocusSession) throws {
+        let state = String(decoding: try JSONEncoder().encode(session), as: UTF8.self)
+        try withLock {
+            let statement = try prepare(
+                """
+                INSERT INTO focus_sessions (account_id, device_id, state)
+                VALUES (?, ?, ?)
+                ON CONFLICT(account_id, device_id) DO UPDATE SET state = excluded.state
+                """
+            )
+            defer { sqlite3_finalize(statement) }
+            try bind(session.accountID.uuidString.lowercased(), to: statement, at: 1)
+            try bind(session.deviceID.uuidString.lowercased(), to: statement, at: 2)
+            try bind(state, to: statement, at: 3)
+            try step(statement)
+        }
+    }
+
+    /// A nil device deletes every saved session of the account.
+    func deleteFocusSessions(accountID: UUID, deviceID: UUID?) throws {
+        try withLock {
+            let statement = try prepare(
+                "DELETE FROM focus_sessions WHERE account_id = ?1 AND (?2 IS NULL OR device_id = ?2)"
+            )
+            defer { sqlite3_finalize(statement) }
+            try bind(accountID.uuidString.lowercased(), to: statement, at: 1)
+            try bind(deviceID?.uuidString.lowercased(), to: statement, at: 2)
+            try step(statement)
+        }
+    }
+
     private func execute(_ sql: String) throws {
         try withLock {
             var errorMessage: UnsafeMutablePointer<CChar>?
@@ -246,9 +306,39 @@ private final class SQLiteDatabase: @unchecked Sendable {
     }
 }
 
+/// `@unchecked`: the database serializes every statement with its own lock.
+private final class SQLiteFocusSessionStateStore: FocusSessionStateStoring, @unchecked Sendable {
+    private let database: SQLiteDatabase
+
+    init(databaseURL: URL) throws {
+        database = try SQLiteDatabase(url: databaseURL)
+    }
+
+    func load(accountID: UUID, deviceID: UUID) throws -> StoredFocusSession? {
+        try database.loadFocusSession(accountID: accountID, deviceID: deviceID)
+    }
+
+    func save(_ session: StoredFocusSession) throws {
+        try database.saveFocusSession(session)
+    }
+
+    func delete(accountID: UUID, deviceID: UUID) throws {
+        try database.deleteFocusSessions(accountID: accountID, deviceID: deviceID)
+    }
+
+    func deleteAll(accountID: UUID) throws {
+        try database.deleteFocusSessions(accountID: accountID, deviceID: nil)
+    }
+}
+
 public enum MosemoAPIStorage: Sendable {
     case keychain
     case sqlite(databaseURL: URL)
+
+    /// Focus sessions are kept in this file in every build, whichever storage holds the credentials.
+    public static func focusSessionStateStore(databaseURL: URL) throws -> any FocusSessionStateStoring {
+        try SQLiteFocusSessionStateStore(databaseURL: databaseURL)
+    }
 
     public func makeDeviceRegistrationStateStore()
         throws -> any DeviceRegistrationStateStoring

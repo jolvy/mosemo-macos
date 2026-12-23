@@ -824,9 +824,9 @@ extension LiveMosemoAPIClient: FocusSessionServing {
             switch output {
             case .ok(let response): return try Self.focusRecord(response.body.json)
             case .unauthorized: throw MosemoAPIError.authenticationRequired
-            case .unprocessableContent: throw MosemoAPIError.validationFailed
-            case .conflict: throw MosemoAPIError.focusSessionConflict
-            case .notFound: throw MosemoAPIError.focusSessionNotFound
+            case .unprocessableContent(let response): throw Self.completionError(try? response.body.json.error.status, statusCode: 422)
+            case .conflict(let response): throw Self.completionError(try? response.body.json.error.status, statusCode: 409)
+            case .notFound(let response): throw Self.completionError(try? response.body.json.error.status, statusCode: 404)
             case .methodNotAllowed: throw Self.error(forHTTPStatus: 405)
             case .internalServerError: throw Self.error(forHTTPStatus: 500)
             case .serviceUnavailable(let response):
@@ -834,6 +834,17 @@ extension LiveMosemoAPIClient: FocusSessionServing {
             case .undocumented(let code, _): throw Self.error(forHTTPStatus: code)
             }
         } catch { throw await mappedFocusError(error) }
+    }
+
+    /// The client discards a session on some of these, so only the documented `error.status` may name them.
+    private static func completionError(_ status: String?, statusCode: Int) -> MosemoAPIError {
+        switch status {
+        case "INVALID_ARGUMENT": .validationFailed
+        case "FOCUS_SESSION_NOT_FOUND": .focusSessionNotFound
+        case "FOCUS_SESSION_CONFLICT": .focusSessionConflict
+        case "LABEL_NOT_AVAILABLE": .labelNotAvailable
+        default: .unexpectedResponse(statusCode: statusCode)
+        }
     }
 
     public func listFocusSessions(date: TimelineDate) async throws -> [FocusSessionRecord] {

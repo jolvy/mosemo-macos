@@ -31,6 +31,7 @@ struct FocusSessionView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .top)
                 if model.isSaving { ProgressView("서버에 저장하는 중…").controlSize(.small) }
+                if let error = model.recoveryError { Text(error).font(.caption).foregroundStyle(.red) }
                 if let error = model.persistenceError { Text(error).font(.caption).foregroundStyle(.red) }
                 if model.persistsSessions { historyPane }
             }

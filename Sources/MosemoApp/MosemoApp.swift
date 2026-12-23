@@ -22,6 +22,7 @@ struct MosemoApp: App {
         _updater = StateObject(wrappedValue: updater)
         updater.setAutoUpdate(_autoUpdateEnabled.wrappedValue)
 
+        var focusStateStore: (any FocusSessionStateStoring)?
         let auth: AuthCoordinator
         if let baseURL = AppConfiguration.apiBaseURL {
             do {
@@ -41,6 +42,7 @@ struct MosemoApp: App {
                     }
                 )
                 reviewReader = client
+                focusStateStore = AppConfiguration.focusSessionStateStore()
                 do {
                     let queueDirectory = try FileManager.default.url(
                         for: .applicationSupportDirectory, in: .userDomainMask,
@@ -84,6 +86,7 @@ struct MosemoApp: App {
         let focusSessions = FocusSessionStore(
             fetchLabels: { try await labelReader?.listLabels() ?? [] },
             service: apiClient,
+            stateStore: focusStateStore,
             activitySessionChanged: collector.focusSessionChanged
         )
         _focusSessions = StateObject(wrappedValue: focusSessions)
@@ -341,6 +344,21 @@ private enum AppConfiguration {
         #else
         return nil
         #endif
+    }
+
+    /// An unopenable file must not stop the app; the session screen reports it instead.
+    static func focusSessionStateStore() -> any FocusSessionStateStoring {
+        do {
+            let directory = try FileManager.default.url(
+                for: .applicationSupportDirectory, in: .userDomainMask,
+                appropriateFor: nil, create: true
+            ).appendingPathComponent("io.mosemo.app", isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            return try MosemoAPIStorage.focusSessionStateStore(
+                databaseURL: directory.appendingPathComponent("focus-sessions.sqlite"))
+        } catch {
+            return UnavailableFocusSessionStateStore()
+        }
     }
 
     static func apiStorage() throws -> MosemoAPIStorage {

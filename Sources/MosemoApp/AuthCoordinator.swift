@@ -15,6 +15,9 @@ final class AuthCoordinator: NSObject, ObservableObject {
     @Published private(set) var isDeletingAccount = false
     @Published private(set) var accountDeletionError: String?
 
+    /// Accounts the server deleted, sent just before signing out.
+    let accountDeletions = PassthroughSubject<UUID, Never>()
+
     private let client: (any MosemoAPIClient)?
     private let deviceRegistrationStateStore: any DeviceRegistrationStateStoring
     private let deviceRegistrationManager: DeviceRegistrationManager
@@ -184,6 +187,7 @@ final class AuthCoordinator: NSObject, ObservableObject {
     /// Runs only after HTTP 204. The server no longer accepts this account's data, so each step
     /// is best effort and sign-out completes even if a local store fails.
     private func completeAccountDeletion(_ accountID: UUID, using client: any MosemoAPIClient) async {
+        accountDeletions.send(accountID)
         await eraseAccountActivity(accountID)
         try? await deviceRegistrationStateStore.delete(for: accountID)
         try? await client.signOut()
