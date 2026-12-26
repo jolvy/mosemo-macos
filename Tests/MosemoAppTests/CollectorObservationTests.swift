@@ -654,6 +654,24 @@ final class CollectorObservationTests: XCTestCase {
         }
     }
 
+    func testSwitchingApplicationsCancelsTheEarlierWait() async {
+        let source = ObservationSource()
+        let model = source.makeCollector()
+        await waitUntil { model.events.count == 1 }
+        await source.notify(.focusedWindowChanged)
+        source.bundleID = "com.example.other"
+        model.pollCurrentActivity()
+        await waitUntil { model.events.count == 2 }
+
+        source.advance(to: 0.3)
+        await source.notify(.focusedWindowChanged)
+        await source.advanceAndSettle(to: 0.5)
+        XCTAssertEqual(source.readTitles.count, 2)
+        await source.advanceAndSettle(to: 0.8)
+        XCTAssertEqual(source.readTitles.count, 3)
+        XCTAssertEqual(model.events.map { $0.safeEvent.occurredAt }, [0, 0, 0.8].map(source.date))
+    }
+
     func testReactivatingTheSameApplicationKeepsOneSubscriptionForTheCurrentProcess() async {
         let source = ObservationSource()
         let model = source.makeCollector()

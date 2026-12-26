@@ -132,6 +132,8 @@ final class FakeAccessibility: @unchecked Sendable {
     let runLoopSource: CFRunLoopSource = {
         var context = CFRunLoopSourceContext()
         context.perform = { _ in }
+        // Sources with equal contexts are CFEqual, so one test's late removal would hit another's. Never freed.
+        context.info = Unmanaged.passRetained(NSObject()).toOpaque()
         return CFRunLoopSourceCreate(nil, 0, &context)
     }()
 

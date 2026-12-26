@@ -1035,6 +1035,7 @@ final class CollectorViewModel: ObservableObject {
         lastChromePollCompletedAt = nil
         lastFirefoxPollCompletedAt = nil
         stopWindowSubscription()
+        lastApplicationWindowResult = nil
         pendingExpectedTransition = nil
         currentAnchor = nil
         anchorStore.removeAll()
