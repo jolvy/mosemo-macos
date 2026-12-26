@@ -460,7 +460,7 @@ final class CollectorObservationTests: XCTestCase {
         let queue = try EncryptedActivityQueue(databaseURL: directory.appendingPathComponent("queue.sqlite"), keyStore: ObservationQueueKeyStore())
         let client = ObservationAPIClient()
         let account = Account(id: UUID(), provider: .kakao, createdAt: .now, lastAuthenticatedAt: .now, timeZoneID: "Asia/Seoul")
-        model.configureSynchronization(client: client, deviceStateStore: ObservationDeviceStore(deviceID: UUID()), queue: queue, batchClock: { [batchNow = source.date(60)] in batchNow })
+        model.configureSynchronization(client: client, deviceStateStore: ObservationDeviceStore(deviceID: UUID()), queue: queue, batchClock: { [batchNow = source.date(120)] in batchNow })
         await model.synchronizationAccountChanged(account)
         try await waitUntilAsync { await client.observations().count == 1 }
         let detected = model.statistics.detectedTransitions
