@@ -476,9 +476,13 @@ public struct LiveMosemoAPIClient: MosemoAPIClient, LabelConfirmationWriting {
         return mapCommon(error, statusCode: nil)
     }
 
-    /// Any unreadable or out-of-range index keeps the whole batch: nothing may be dropped on a guess.
+    /// An acceptance-window rejection with any unreadable or out-of-range index keeps the whole batch.
     private static func activityBatchRejection(_ error: Components.Schemas.ErrorPayload?, recordCount: Int) -> MosemoAPIError {
-        guard let error, error.status == "ACTIVITY_RECORD_OUTSIDE_ACCEPTANCE_WINDOW", !error.details.isEmpty else {
+        guard let error else { return .validationFailed }
+        if error.status == "INVALID_ARGUMENT" {
+            return .activityBatchRejectedAsInvalid(indices: invalidRecordIndices(error.details, recordCount: recordCount))
+        }
+        guard error.status == "ACTIVITY_RECORD_OUTSIDE_ACCEPTANCE_WINDOW", !error.details.isEmpty else {
             return .validationFailed
         }
         var indices: [Int] = []
@@ -490,6 +494,18 @@ public struct LiveMosemoAPIClient: MosemoAPIClient, LabelConfirmationWriting {
             indices.append(index)
         }
         return .activityRecordsOutsideAcceptanceWindow(indices: Array(Set(indices)).sorted())
+    }
+
+    /// `nil` unless there is at least one detail and every detail points at a record in the batch.
+    private static func invalidRecordIndices(_ details: [Components.Schemas.ValidationDetail], recordCount: Int) -> [Int]? {
+        var indices: Set<Int> = []
+        for detail in details {
+            guard detail.loc.count >= 3,
+                  detail.loc[0].value1 == "body", detail.loc[1].value1 == "records",
+                  let index = detail.loc[2].value2, (0..<recordCount).contains(index) else { return nil }
+            indices.insert(index)
+        }
+        return indices.isEmpty ? nil : indices.sorted()
     }
 
     private static func retryAfter(_ value: String?) -> TimeInterval? {

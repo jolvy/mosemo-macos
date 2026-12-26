@@ -52,12 +52,39 @@ final class ActivityBatchTransportTests: XCTestCase {
             (body(window, detail("\"0\"", "observedAt")), .validationFailed),
             (body(window, detail("0", "sequence")), .validationFailed),
             (body(window, ""), .validationFailed),
-            (body("INVALID_ARGUMENT", detail("0", "observedAt")), .validationFailed),
+            (body("INVALID_ARGUMENT", detail("0", "observedAt")), .activityBatchRejectedAsInvalid(indices: [0])),
+            (body("UNKNOWN_STATUS", detail("0", "observedAt")), .validationFailed),
+            ("{}", .validationFailed),
             ("not json", .validationFailed)
         ] {
             let transport = BatchWireStub(status: 422, response: Data(response.utf8))
             do { _ = try await makeClient(transport).createActivityBatch(batch); XCTFail("Expected rejection") }
             catch { XCTAssertEqual(error as? MosemoAPIError, expected, response) }
+        }
+    }
+
+    func testInvalidArgument422NamesTheRecordsToDropOrTheWholeBatch() async throws {
+        let batch = try await makeBatch(count: 4)
+        let detail = { (loc: String) in #"{"loc":["# + loc + #"],"msg":"m","type":"t"}"# }
+        let record = detail(#""body","records",3,"activity_observation","sequence""#)
+        for (details, indices) in [
+            ([record], [3]),
+            ([detail(#""body","records",1"#)], [1]),
+            ([record, detail(#""body","records",0,"observedAt""#), record], [0, 3]),
+            ([], nil),
+            ([record, detail(#""body","batchId""#)], nil),
+            ([record, detail(#""body","records""#)], nil),
+            ([record, detail(#""body",17"#)], nil),
+            ([record, detail(#""query","records",0"#)], nil),
+            ([record, detail(#""body","records","0""#)], nil),
+            ([record, detail(#""body","records",4"#)], nil),
+            ([record, detail(#""body","records",-1"#)], nil)
+        ] as [([String], [Int]?)] {
+            let response = #"{"error":{"code":422,"status":"INVALID_ARGUMENT","message":"m","details":["#
+                + details.joined(separator: ",") + "]}}"
+            let transport = BatchWireStub(status: 422, response: Data(response.utf8))
+            do { _ = try await makeClient(transport).createActivityBatch(batch); XCTFail("Expected rejection") }
+            catch { XCTAssertEqual(error as? MosemoAPIError, .activityBatchRejectedAsInvalid(indices: indices), response) }
         }
     }
 
@@ -103,13 +130,15 @@ final class ActivityBatchTransportTests: XCTestCase {
             })
     }
 
-    private func makeBatch() async throws -> ActivityBatch {
+    private func makeBatch(count: Int = 1) async throws -> ActivityBatch {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let queue = try EncryptedActivityQueue(databaseURL: directory.appendingPathComponent("queue.sqlite"), keyStore: BatchWireKey())
         let account = UUID(), device = UUID()
-        _ = try await queue.enqueue(accountID: account, deviceID: device, observedAt: .now,
-            timezoneID: "Asia/Seoul", utcOffsetMinutes: 540) { .observation(.init(metadata: $0, context: .opaque)) }
+        for _ in 0..<count {
+            _ = try await queue.enqueue(accountID: account, deviceID: device, observedAt: .now,
+                timezoneID: "Asia/Seoul", utcOffsetMinutes: 540) { .observation(.init(metadata: $0, context: .opaque)) }
+        }
         let prepared = try await queue.prepareBatch(accountID: account, deviceID: device, batchID: UUID(), now: .now, drainBacklog: true)
         guard case .ready(let batch) = prepared else { throw MosemoAPIError.activityQueueStorageFailed }
         return batch

@@ -1226,7 +1226,7 @@ final class MosemoAPITests: XCTestCase {
             ))))
         })
 
-        await assertAPIError(.validationFailed) {
+        await assertAPIError(.activityBatchRejectedAsInvalid(indices: nil)) {
             _ = try await validationClient.createActivity(record)
         }
         await assertAPIError(.retryableServerError(statusCode: 500, retryAfter: nil)) {

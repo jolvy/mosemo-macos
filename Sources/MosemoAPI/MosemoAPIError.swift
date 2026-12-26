@@ -24,6 +24,9 @@ public enum MosemoAPIError: Error, Equatable, Sendable {
     case activityBatchRecordTooLarge
     /// Zero-based positions in the sent batch whose `observedAt` the server refused (HTTP 422).
     case activityRecordsOutsideAcceptanceWindow(indices: [Int])
+    /// The server refused the batch as `INVALID_ARGUMENT` (HTTP 422). `indices` are the zero-based
+    /// positions to drop, or `nil` for the whole batch when the response does not single them out.
+    case activityBatchRejectedAsInvalid(indices: [Int]?)
     case activityQueueStorageFailed
     /// `AGENT_CONVERSATION_NOT_FOUND` (404).
     case agentConversationNotFound
