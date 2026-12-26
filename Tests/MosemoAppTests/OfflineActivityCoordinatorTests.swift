@@ -1125,6 +1125,40 @@ extension OfflineActivityCoordinatorTests {
     }
 }
 
+@MainActor
+extension OfflineActivityCoordinatorTests {
+    func testSuspendedCollectionRecordCarriesNoFocusSession() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let account = Account(id: UUID(), provider: .kakao, createdAt: .now, lastAuthenticatedAt: .now, timeZoneID: "Asia/Seoul")
+        let focusID = UUID()
+        let queue = try EncryptedActivityQueue(databaseURL: directory.appendingPathComponent("queue.sqlite"), keyStore: QueueTestKeyStore())
+        let client = QueueTestClient()
+        var linked: [UUID] = []
+        let coordinator = OfflineActivityCoordinator(queue: queue, client: client, deviceStateStore: QueueTestDeviceStore(deviceID: UUID()), batchClock: { .now.addingTimeInterval(ActivityBatchPolicy.maximumWait) }, onFocusRecordLinked: { id, _ in linked.append(id) }, onStatus: { _, _ in })
+        await coordinator.activate(account)
+        coordinator.focusSessionID = focusID
+
+        coordinator.recordCollectionState(.suspended, reason: "user_disabled")
+        XCTAssertEqual(linked, [])
+        coordinator.recordCollectionState(.active, reason: "user_enabled")
+        coordinator.record(makeActivityEvent(appBundleID: "com.example.focus"), browserContext: nil)
+        XCTAssertEqual(linked, [focusID, focusID])
+        for _ in 0..<100 {
+            if await client.records().count == 3 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let records = await client.records()
+        XCTAssertEqual(records.map { record -> UUID? in
+            switch record {
+            case .observation(let observation): observation.focusSessionID
+            case .collectionStateChanged(let change): change.focusSessionID
+            }
+        }, [nil, focusID, focusID])
+    }
+}
+
 /// Reads the three queue tables directly: account deletion must leave no row of any kind behind.
 private func activityQueueRowCounts(_ databaseURL: URL, accountID: UUID) throws -> [Int] {
     var handle: OpaquePointer?

@@ -263,7 +263,9 @@ final class OfflineActivityCoordinator {
         payload: PendingPayload
     ) {
         let timezone = TimeZone.current
-        let focusSessionID = focusSession(at: observedAt)
+        // The server rejects a `suspended` record that carries a focus session.
+        let focusSessionID: UUID? = if case .collectionStateChanged(.suspended, _) = payload { nil }
+            else { focusSession(at: observedAt) }
         if let focusSessionID { onFocusRecordLinked(focusSessionID, observedAt) }
         pendingWrites.append(PendingWrite(
             accountID: accountID,
