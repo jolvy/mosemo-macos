@@ -202,6 +202,10 @@ final class CollectorViewModel: ObservableObject {
             }
     }
 
+    func sendPendingActivitiesNow() {
+        synchronization?.sendPendingNow()
+    }
+
     /// Called for each record linked to a focus session, before it is queued.
     var focusRecordLinked: (@MainActor (UUID, Date) -> Void)?
 

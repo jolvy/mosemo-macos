@@ -127,6 +127,7 @@ struct MosemoApp: App {
                         reviewFetcher: MockLabelReviewFetcher.demo,
                         reviewWriter: MockLabelConfirmationWriter(),
                         focusModel: Self.previewFocusModel,
+                        timelineOpened: {},
                         signOut: nil,
                         acceptedActivityUploads: Self.previewUploadEvents,
                         previewUpload: CommandLine.arguments.contains("--timeline-preview-follow-bottom")

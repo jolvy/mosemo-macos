@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import XCTest
 @testable import MosemoApp
 import MosemoAPI
@@ -9,7 +9,7 @@ final class TimelinePollingTests: XCTestCase {
         let fetcher = PollFetcher()
         var clock = Date(timeIntervalSince1970: 1_800_000_000)
         let model = TimelineViewModel(fetcher: fetcher, clock: { clock },
-            pollingSleep: { _ in try await Task.sleep(for: .seconds(3_600)) })
+            pollingSleep: { _ in try await Task.sleep(for: .seconds(3_600)) }, timelineOpened: {})
         await settle()
         model.setPolling(visible: true, active: true)
         await settle()
@@ -43,7 +43,7 @@ final class TimelinePollingTests: XCTestCase {
     func testTicksAndReactivationNeverOverlapAndHiddenResponseIsDiscarded() async {
         let fetcher = HeldPollFetcher()
         let model = TimelineViewModel(fetcher: fetcher,
-            pollingSleep: { _ in try await Task.sleep(for: .seconds(3_600)) })
+            pollingSleep: { _ in try await Task.sleep(for: .seconds(3_600)) }, timelineOpened: {})
         await settle()
         model.setPolling(visible: true, active: true)
         await model.pollIfDue()
@@ -61,6 +61,44 @@ final class TimelinePollingTests: XCTestCase {
         await fetcher.release()
         await settle()
         XCTAssertNil(model.day)
+    }
+
+    func testOpeningCallsBackOncePerShowAndPerActivationWhileVisible() async {
+        let notifications = NotificationCenter()
+        func activate() { notifications.post(name: NSApplication.didBecomeActiveNotification, object: nil) }
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        var opens = 0
+        let model = TimelineViewModel(fetcher: PollFetcher(), clock: { clock },
+            pollingSleep: { _ in try await Task.sleep(for: .seconds(3_600)) },
+            notificationCenter: notifications, timelineOpened: { opens += 1 })
+        activate()
+        XCTAssertEqual(opens, 0, "Not shown yet")
+
+        // Shown while the scene is not active yet: a later scenePhase change is not another opening.
+        model.setPolling(visible: true, active: false)
+        XCTAssertEqual(opens, 1)
+        model.setPolling(visible: true, active: true)
+        model.setPolling(visible: true, active: false)
+        model.setPolling(visible: true, active: true)
+        await settle()
+        clock.addTimeInterval(5)
+        await model.pollIfDue()
+        model.moveDate(by: -1)
+        model.refresh()
+        await settle()
+        XCTAssertEqual(opens, 1)
+
+        activate()
+        XCTAssertEqual(opens, 2)
+
+        model.setPolling(visible: false, active: false)
+        activate()
+        model.setPolling(visible: false, active: true)
+        XCTAssertEqual(opens, 2)
+
+        model.setPolling(visible: true, active: true)
+        XCTAssertEqual(opens, 3)
+        model.setPolling(visible: false, active: true)
     }
 
     private func settle() async { for _ in 0..<100 { await Task.yield() } }

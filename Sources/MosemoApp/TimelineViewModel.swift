@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 import MosemoAPI
@@ -260,6 +261,9 @@ final class TimelineViewModel: ObservableObject {
     private let pollingSleep: @Sendable (TimeInterval) async throws -> Void
     private var accountTimeZone: TimeZone
     private let authenticationFailed: @MainActor () -> Void
+    private let timelineOpened: @MainActor () -> Void
+    private var isVisible = false
+    private var activationObserver: AnyCancellable?
 
     init(
         fetcher: any TimelineFetching,
@@ -268,8 +272,11 @@ final class TimelineViewModel: ObservableObject {
         now: Date = .now,
         clock: @escaping () -> Date = { .now },
         pollingSleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
-        authenticationFailed: @escaping @MainActor () -> Void = {}
+        authenticationFailed: @escaping @MainActor () -> Void = {},
+        notificationCenter: NotificationCenter = .default,
+        timelineOpened: @escaping @MainActor () -> Void
     ) {
+        self.timelineOpened = timelineOpened
         self.pollingSleep = pollingSleep
         self.fetcher = fetcher
         self.clock = clock
@@ -278,6 +285,12 @@ final class TimelineViewModel: ObservableObject {
         self.authenticationFailed = authenticationFailed
         selectedDate = TimelineDate(now, timeZone: timeZone)
         selectDate(selectedDate)
+        // `scenePhase` is not known to change on every app switch, so activation is observed directly.
+        activationObserver = notificationCenter.publisher(for: NSApplication.didBecomeActiveNotification)
+            .sink { [weak self] _ in
+                guard let self, self.isVisible else { return }
+                self.timelineOpened()
+            }
     }
 
     var timeZone: TimeZone {
@@ -336,6 +349,8 @@ final class TimelineViewModel: ObservableObject {
     }
 
     func setPolling(visible: Bool, active: Bool) {
+        if visible, !isVisible { timelineOpened() }
+        isVisible = visible
         let wasStarted = pollingLifecycleStarted
         pollingLifecycleStarted = true
         let enabled = visible && active

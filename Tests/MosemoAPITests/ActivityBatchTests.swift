@@ -42,8 +42,10 @@ final class ActivityBatchTests: XCTestCase {
         let id = UUID()
         let initial = try await queue.prepareBatch(accountID: account, deviceID: device, batchID: id, now: now)
         guard case .waiting(let delay) = initial else { return XCTFail("Expected batching delay") }
-        XCTAssertEqual(delay, 10)
-        let prepared = try await queue.prepareBatch(accountID: account, deviceID: device, batchID: id, now: now.addingTimeInterval(10))
+        XCTAssertEqual(delay, 60)
+        let early = try await queue.prepareBatch(accountID: account, deviceID: device, batchID: id, now: now.addingTimeInterval(59.999))
+        guard case .waiting = early else { return XCTFail("Expected to wait until 60 seconds") }
+        let prepared = try await queue.prepareBatch(accountID: account, deviceID: device, batchID: id, now: now.addingTimeInterval(60))
         guard case .ready(let batch) = prepared else { return XCTFail("Expected durable batch") }
         _ = try await enqueue(queue)
         let other = UUID()
@@ -217,6 +219,15 @@ final class ActivityBatchTests: XCTestCase {
         let retained = try await queue.first(accountID: account, deviceID: device)
         XCTAssertEqual(count, 1)
         XCTAssertEqual(retained, original)
+
+        let other = UUID()
+        for _ in 0..<6 {
+            _ = try await queue.enqueue(accountID: other, deviceID: device, observedAt: now, timezoneID: "Asia/Seoul",
+                utcOffsetMinutes: 540, enqueuedAt: now) { .collectionStateChanged(.init(metadata: $0, state: .active, reason: reason)) }
+        }
+        let full = try await queue.prepareBatch(accountID: other, deviceID: device, batchID: UUID(), now: now)
+        guard case .ready(let batch) = full else { return XCTFail("Byte threshold must not wait") }
+        XCTAssertEqual(batch.items.count, 5)
     }
 
     func testAtomicACKCannotRemoveOtherDeviceOrAccount() async throws {

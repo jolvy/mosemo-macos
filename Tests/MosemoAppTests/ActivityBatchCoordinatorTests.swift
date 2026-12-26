@@ -6,30 +6,32 @@ import XCTest
 
 @MainActor
 final class ActivityBatchCoordinatorTests: XCTestCase {
-    func testFreshBatchWaitsTenSecondsThenSendsOriginalRecords() async throws {
+    func testFreshBatchWaitsSixtySecondsThenSendsOriginalRecords() async throws {
         let fixture = try BatchFixture()
         defer { fixture.remove() }
         let clock = BatchTestClock()
         let sleeper = BatchSleepGate()
         let client = ControlledBatchClient(holds: false)
-        _ = try await fixture.enqueue(at: clock.now())
+        let original = try await fixture.enqueue(at: clock.now())
         let coordinator = fixture.coordinator(client: client, clock: clock, sleeper: sleeper)
         await coordinator.activate(fixture.account)
         await eventually { await sleeper.count() == 1 }
+        let waits = await sleeper.delays()
+        XCTAssertEqual(waits, [60])
+        clock.advance(59.999)
+        await sleeper.release()
+        await eventually { await sleeper.count() == 2 }
         let sentBefore = await client.batches()
         XCTAssertTrue(sentBefore.isEmpty)
-        let waits = await sleeper.delays()
-        XCTAssertEqual(waits, [10])
-        clock.advance(10)
+        clock.advance(0.001)
         await sleeper.release()
         await eventually { (try? await fixture.queue.count()) == 0 }
         let sent = await client.batches()
-        XCTAssertEqual(sent.count, 1)
-        XCTAssertEqual(sent.first?.items.count, 1)
+        XCTAssertEqual(sent.map(\.items), [[original]])
         await coordinator.activate(nil)
     }
 
-    func testEnqueueReaching200WakesBatchWaitBeforeTenSeconds() async throws {
+    func testEnqueueReaching200WakesBatchWaitBeforeSixtySeconds() async throws {
         let fixture = try BatchFixture()
         defer { fixture.remove() }
         let clock = BatchTestClock()
@@ -55,9 +57,9 @@ final class ActivityBatchCoordinatorTests: XCTestCase {
             let clock = BatchTestClock()
             let sleeper = BatchSleepGate()
             let client = ControlledBatchClient(holds: true)
-            _ = try await fixture.enqueue(at: clock.now().addingTimeInterval(-20))
+            _ = try await fixture.enqueue(at: clock.now().addingTimeInterval(-2 * ActivityBatchPolicy.maximumWait))
             let other = Account(id: UUID(), provider: .kakao, createdAt: .now, lastAuthenticatedAt: .now, timeZoneID: "Asia/Seoul")
-            _ = try await fixture.enqueue(accountID: other.id, at: clock.now().addingTimeInterval(-20))
+            _ = try await fixture.enqueue(accountID: other.id, at: clock.now().addingTimeInterval(-2 * ActivityBatchPolicy.maximumWait))
             var authFailures: [UUID] = []
             let coordinator = fixture.coordinator(client: client, clock: clock, sleeper: sleeper, auth: { authFailures.append($0) })
             await coordinator.activate(fixture.account)
@@ -86,9 +88,9 @@ final class ActivityBatchCoordinatorTests: XCTestCase {
             let clock = BatchTestClock()
             let sleeper = BatchSleepGate()
             let client = ControlledBatchClient(holds: true)
-            _ = try await fixture.enqueue(at: clock.now().addingTimeInterval(-20))
+            _ = try await fixture.enqueue(at: clock.now().addingTimeInterval(-2 * ActivityBatchPolicy.maximumWait))
             let other = Account(id: UUID(), provider: .kakao, createdAt: .now, lastAuthenticatedAt: .now, timeZoneID: "Asia/Seoul")
-            _ = try await fixture.enqueue(accountID: other.id, at: clock.now().addingTimeInterval(-20))
+            _ = try await fixture.enqueue(accountID: other.id, at: clock.now().addingTimeInterval(-2 * ActivityBatchPolicy.maximumWait))
             let coordinator = fixture.coordinator(client: client, clock: clock, sleeper: sleeper)
             await coordinator.activate(fixture.account)
             await eventually { await client.batches().count == 1 }
@@ -112,7 +114,7 @@ final class ActivityBatchCoordinatorTests: XCTestCase {
         let clock = BatchTestClock()
         let sleeper = BatchSleepGate()
         let client = ControlledBatchClient(holds: true)
-        let first = try await fixture.enqueue(at: clock.now().addingTimeInterval(-20))
+        let first = try await fixture.enqueue(at: clock.now().addingTimeInterval(-2 * ActivityBatchPolicy.maximumWait))
         let coordinator = fixture.coordinator(client: client, clock: clock, sleeper: sleeper)
         await coordinator.activate(fixture.account)
         await eventually { await client.batches().count == 1 }
@@ -139,7 +141,7 @@ final class ActivityBatchCoordinatorTests: XCTestCase {
         let clock = BatchTestClock()
         let sleeper = BatchSleepGate()
         let client = ControlledBatchClient(holds: false)
-        _ = try await fixture.enqueue(at: clock.now().addingTimeInterval(-20))
+        _ = try await fixture.enqueue(at: clock.now().addingTimeInterval(-2 * ActivityBatchPolicy.maximumWait))
         try fixture.sql("CREATE TRIGGER fail_ack BEFORE DELETE ON activity_queue_records BEGIN SELECT RAISE(ABORT,'test failure'); END")
         var accepted = 0
         let coordinator = fixture.coordinator(client: client, clock: clock, sleeper: sleeper, accepted: { _ in accepted += 1 })
@@ -165,7 +167,7 @@ final class ActivityBatchCoordinatorTests: XCTestCase {
         let sleeper = BatchSleepGate()
         let client = ControlledBatchClient(holds: true)
         var originals: [QueuedActivity] = []
-        for _ in 0..<4 { originals.append(try await fixture.enqueue(at: clock.now().addingTimeInterval(-20))) }
+        for _ in 0..<4 { originals.append(try await fixture.enqueue(at: clock.now().addingTimeInterval(-2 * ActivityBatchPolicy.maximumWait))) }
         let coordinator = fixture.coordinator(client: client, clock: clock, sleeper: sleeper)
         await coordinator.activate(fixture.account)
         await eventually { await client.batches().count == 1 }
@@ -183,8 +185,226 @@ final class ActivityBatchCoordinatorTests: XCTestCase {
         await coordinator.activate(nil)
     }
 
+    func testImmediateSendRequestDrainsEverythingThenNewRecordsWaitAgain() async throws {
+        let fixture = try BatchFixture()
+        defer { fixture.remove() }
+        let clock = BatchTestClock()
+        let sleeper = BatchSleepGate()
+        let client = ControlledBatchClient(holds: false)
+        var originals = [try await fixture.enqueue(at: clock.now())]
+        var statuses: [String] = []
+        let coordinator = fixture.coordinator(client: client, clock: clock, sleeper: sleeper, status: { statuses.append($0) })
+        await coordinator.activate(fixture.account)
+        await eventually { await sleeper.count() == 1 }
+        for _ in 0..<200 { originals.append(try await fixture.enqueue(at: clock.now())) }
+        coordinator.sendPendingNow()
+        // Once after the last ACK, once when the send loop finds the queue empty and ends.
+        await eventually { statuses.filter { $0 == "동기화 완료" }.count == 2 }
+        let drained = await client.batches()
+        XCTAssertEqual(drained.map(\.items), [Array(originals.prefix(200)), [originals[200]]])
+
+        _ = try await fixture.enqueue(at: clock.now())
+        coordinator.recordCollectionState(.active, reason: "after-immediate-send")
+        await eventually { await sleeper.count() == 2 }
+        let delays = await sleeper.delays()
+        XCTAssertEqual(delays, [60, 60])
+        let sent = await client.batches()
+        XCTAssertEqual(sent.count, 2)
+        await coordinator.activate(nil)
+    }
+
+    func testImmediateSendRequestDuringPreparationIsNotLost() async throws {
+        let key = HeldBatchKey()
+        let fixture = try BatchFixture(keyStore: key)
+        defer { fixture.remove() }
+        let clock = BatchTestClock()
+        let sleeper = BatchSleepGate()
+        let client = ControlledBatchClient(holds: false)
+        _ = try await fixture.enqueue(at: clock.now())
+        await key.gate.holdNext()
+        let coordinator = fixture.coordinator(client: client, clock: clock, sleeper: sleeper)
+        await coordinator.activate(fixture.account)
+        await eventually { await key.gate.isHolding() }
+        coordinator.sendPendingNow()
+        await key.gate.release()
+        await eventually { (try? await fixture.queue.count()) == 0 }
+        let sent = await client.batches()
+        XCTAssertEqual(sent.count, 1)
+        let waits = await sleeper.count()
+        XCTAssertEqual(waits, 0)
+        await coordinator.activate(nil)
+    }
+
+    func testImmediateSendRequestWhileSendingNeverOverlaps() async throws {
+        let fixture = try BatchFixture()
+        defer { fixture.remove() }
+        let clock = BatchTestClock()
+        let sleeper = BatchSleepGate()
+        let client = ControlledBatchClient(holds: true)
+        _ = try await fixture.enqueue(at: clock.now().addingTimeInterval(-2 * ActivityBatchPolicy.maximumWait))
+        let coordinator = fixture.coordinator(client: client, clock: clock, sleeper: sleeper)
+        await coordinator.activate(fixture.account)
+        await eventually { await client.batches().count == 1 }
+        let next = try await fixture.enqueue(at: clock.now())
+        coordinator.sendPendingNow()
+        try await Task.sleep(for: .milliseconds(50))
+        let whileSending = await client.batches()
+        XCTAssertEqual(whileSending.count, 1)
+        await client.release()
+        await eventually { await client.batches().count == 2 }
+        let sent = await client.batches()
+        XCTAssertEqual(sent.last?.items, [next])
+        await client.release()
+        await eventually { (try? await fixture.queue.count()) == 0 }
+        let maximum = await client.maximum()
+        XCTAssertEqual(maximum, 1)
+        await coordinator.activate(nil)
+    }
+
+    func testImmediateSendRequestDoesNotShortenTheRetryWait() async throws {
+        let fixture = try BatchFixture()
+        defer { fixture.remove() }
+        let clock = BatchTestClock()
+        let sleeper = BatchSleepGate()
+        let client = ControlledBatchClient(holds: true)
+        _ = try await fixture.enqueue(at: clock.now().addingTimeInterval(-2 * ActivityBatchPolicy.maximumWait))
+        let coordinator = fixture.coordinator(client: client, clock: clock, sleeper: sleeper)
+        await coordinator.activate(fixture.account)
+        await eventually { await client.batches().count == 1 }
+        await client.release(error: .retryableServerError(statusCode: 503, retryAfter: 120))
+        await eventually { await sleeper.count() == 1 }
+        coordinator.sendPendingNow()
+        try await Task.sleep(for: .milliseconds(50))
+        let delays = await sleeper.delays()
+        XCTAssertEqual(delays, [120])
+        let beforeRetry = await client.batches()
+        XCTAssertEqual(beforeRetry.count, 1)
+        await sleeper.release()
+        await eventually { await client.batches().count == 2 }
+        let attempts = await client.batches()
+        XCTAssertEqual(attempts.first, attempts.last)
+        await client.release()
+        await eventually { (try? await fixture.queue.count()) == 0 }
+        await coordinator.activate(nil)
+    }
+
+    func testImmediateSendRequestWithEmptyQueueSendsNothingAndIsNotKept() async throws {
+        let fixture = try BatchFixture()
+        defer { fixture.remove() }
+        let clock = BatchTestClock()
+        let sleeper = BatchSleepGate()
+        let client = ControlledBatchClient(holds: false)
+        var statuses: [String] = []
+        let coordinator = fixture.coordinator(client: client, clock: clock, sleeper: sleeper, status: { statuses.append($0) })
+        await coordinator.activate(fixture.account)
+        await eventually { statuses.count == 2 }
+        coordinator.sendPendingNow()
+        await eventually { statuses.count == 3 }
+        _ = try await fixture.enqueue(at: clock.now())
+        // Reactivating the same account keeps a pending request, so a leftover one would send here.
+        await coordinator.activate(fixture.account)
+        await eventually { await sleeper.count() == 1 }
+        let sent = await client.batches()
+        XCTAssertTrue(sent.isEmpty)
+        await coordinator.activate(nil)
+    }
+
+    func testImmediateSendRequestDoesNotUnblockSending() async throws {
+        let fixture = try BatchFixture()
+        defer { fixture.remove() }
+        let clock = BatchTestClock()
+        let sleeper = BatchSleepGate()
+        let client = ControlledBatchClient(holds: true)
+        _ = try await fixture.enqueue(at: clock.now().addingTimeInterval(-2 * ActivityBatchPolicy.maximumWait))
+        var statuses: [String] = []
+        let coordinator = fixture.coordinator(client: client, clock: clock, sleeper: sleeper, status: { statuses.append($0) })
+        await coordinator.activate(fixture.account)
+        await eventually { await client.batches().count == 1 }
+        await client.release(error: .validationFailed)
+        await eventually { statuses.last == "조치 필요 · 기록 보존 중" }
+        coordinator.sendPendingNow()
+        try await Task.sleep(for: .milliseconds(50))
+        let sent = await client.batches()
+        XCTAssertEqual(sent.count, 1)
+        await coordinator.activate(nil)
+        await client.release()
+    }
+
+    func testImmediateSendRequestBeforeFirstActivationSendsOnce() async throws {
+        let fixture = try BatchFixture()
+        defer { fixture.remove() }
+        let clock = BatchTestClock()
+        let sleeper = BatchSleepGate()
+        let client = ControlledBatchClient(holds: false)
+        _ = try await fixture.enqueue(at: clock.now())
+        var statuses: [String] = []
+        let coordinator = fixture.coordinator(client: client, clock: clock, sleeper: sleeper, status: { statuses.append($0) })
+        coordinator.sendPendingNow()
+        await coordinator.activate(fixture.account)
+        await eventually { statuses.filter { $0 == "동기화 완료" }.count == 2 }
+        let first = await client.batches()
+        XCTAssertEqual(first.count, 1)
+        _ = try await fixture.enqueue(at: clock.now())
+        coordinator.recordCollectionState(.active, reason: "after-immediate-send")
+        await eventually { await sleeper.count() == 1 }
+        let sent = await client.batches()
+        XCTAssertEqual(sent.count, 1)
+        await coordinator.activate(nil)
+    }
+
+    func testImmediateSendRequestWhileDeviceStateLoadsSendsOnceReady() async throws {
+        let fixture = try BatchFixture()
+        defer { fixture.remove() }
+        let clock = BatchTestClock()
+        let sleeper = BatchSleepGate()
+        let client = ControlledBatchClient(holds: false)
+        _ = try await fixture.enqueue(at: clock.now())
+        let device = HeldBatchDevice(device: fixture.device)
+        await device.gate.holdNext()
+        let coordinator = fixture.coordinator(client: client, clock: clock, sleeper: sleeper, deviceStore: device)
+        let activation = Task { await coordinator.activate(fixture.account) }
+        await eventually { await device.gate.isHolding() }
+        coordinator.sendPendingNow()
+        await device.gate.release()
+        await activation.value
+        await eventually { (try? await fixture.queue.count()) == 0 }
+        let sent = await client.batches()
+        XCTAssertEqual(sent.count, 1)
+        let waits = await sleeper.count()
+        XCTAssertEqual(waits, 0)
+        await coordinator.activate(nil)
+    }
+
+    func testLogoutOrAccountSwitchForgetsTheImmediateSendRequest() async throws {
+        for switchesAccount in [false, true] {
+            let fixture = try BatchFixture()
+            defer { fixture.remove() }
+            let clock = BatchTestClock()
+            let sleeper = BatchSleepGate()
+            let client = ControlledBatchClient(holds: false)
+            let other = Account(id: UUID(), provider: .kakao, createdAt: .now, lastAuthenticatedAt: .now, timeZoneID: "Asia/Seoul")
+            let next = switchesAccount ? other : fixture.account
+            _ = try await fixture.enqueue(accountID: next.id, at: clock.now())
+            let device = HeldBatchDevice(device: fixture.device)
+            await device.gate.holdNext()
+            let coordinator = fixture.coordinator(client: client, clock: clock, sleeper: sleeper, deviceStore: device)
+            let activation = Task { await coordinator.activate(fixture.account) }
+            await eventually { await device.gate.isHolding() }
+            coordinator.sendPendingNow()
+            if !switchesAccount { await coordinator.activate(nil) }
+            await coordinator.activate(next)
+            await device.gate.release()
+            await activation.value
+            await eventually { await sleeper.count() == 1 }
+            let sent = await client.batches()
+            XCTAssertTrue(sent.isEmpty, "switchesAccount: \(switchesAccount)")
+            await coordinator.activate(nil)
+        }
+    }
+
     private func eventually(_ condition: () async -> Bool) async {
-        for _ in 0..<3_000 { if await condition() { return }; await Task.yield() }
+        // Sleeps rather than yields: draining a few hundred records takes real time.
+        for _ in 0..<3_000 { if await condition() { return }; try? await Task.sleep(for: .milliseconds(1)) }
         XCTFail("Controlled operation did not finish")
     }
 }
@@ -194,9 +414,9 @@ private struct BatchFixture {
     let queue: EncryptedActivityQueue
     let account = Account(id: UUID(), provider: .kakao, createdAt: .now, lastAuthenticatedAt: .now, timeZoneID: "Asia/Seoul")
     let device = UUID()
-    init() throws {
+    init(keyStore: any ActivityQueueKeyStoring = CoordinatorBatchKey()) throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        queue = try EncryptedActivityQueue(databaseURL: directory.appendingPathComponent("queue.sqlite"), keyStore: CoordinatorBatchKey())
+        queue = try EncryptedActivityQueue(databaseURL: directory.appendingPathComponent("queue.sqlite"), keyStore: keyStore)
     }
     func remove() { try? FileManager.default.removeItem(at: directory) }
     func enqueue(accountID: UUID? = nil, at now: Date) async throws -> QueuedActivity {
@@ -211,17 +431,20 @@ private struct BatchFixture {
     }
     @MainActor func coordinator(client: ControlledBatchClient, clock: BatchTestClock, sleeper: BatchSleepGate,
                                auth: @escaping @MainActor (UUID) -> Void = { _ in },
-                               accepted: @escaping @MainActor (UUID) -> Void = { _ in }) -> OfflineActivityCoordinator {
-        OfflineActivityCoordinator(queue: queue, client: client, deviceStateStore: CoordinatorBatchDevice(device: device),
+                               accepted: @escaping @MainActor (UUID) -> Void = { _ in },
+                               deviceStore: (any DeviceRegistrationStateStoring)? = nil,
+                               status: @escaping @MainActor (String) -> Void = { _ in }) -> OfflineActivityCoordinator {
+        OfflineActivityCoordinator(queue: queue, client: client,
+            deviceStateStore: deviceStore ?? CoordinatorBatchDevice(device: device),
             batchClock: { clock.now() }, sleepBeforeBatch: { await sleeper.wait($0) },
             sleepBeforeRetry: { await sleeper.wait($0) }, retryJitter: { 1 },
-            onAuthenticationFailure: auth, onActivityAccepted: accepted, onStatus: { _, _ in })
+            onAuthenticationFailure: auth, onActivityAccepted: accepted, onStatus: { status($1) })
     }
 }
 private final class BatchTestClock: @unchecked Sendable {
     private let lock = NSLock()
     // Whole seconds (enqueuedAt is stored in ms) and ahead of Date()-stamped collection-state records.
-    private var value = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down) + 60)
+    private var value = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down) + 2 * ActivityBatchPolicy.maximumWait)
     func now() -> Date { lock.lock(); defer { lock.unlock() }; return value }
     func advance(_ seconds: Double) { lock.lock(); defer { lock.unlock() }; value.addTimeInterval(seconds) }
 }
@@ -249,6 +472,30 @@ private struct CoordinatorBatchKey: ActivityQueueKeyStoring { func loadOrCreateK
 private struct CoordinatorBatchDevice: DeviceRegistrationStateStoring {
     let device: UUID
     func load(for accountID: UUID) async throws -> DeviceRegistrationState { .init(deviceID: device) }
+    func save(_ state: DeviceRegistrationState, for accountID: UUID) async throws {}
+    func delete(for accountID: UUID) async throws {}
+}
+/// Suspends the next call so a test can act while the coordinator is waiting on it.
+private actor HoldGate {
+    private var armed = false
+    private var continuation: CheckedContinuation<Void, Never>?
+    func holdNext() { armed = true }
+    func isHolding() -> Bool { continuation != nil }
+    func pass() async {
+        guard armed else { return }
+        armed = false
+        await withCheckedContinuation { continuation = $0 }
+    }
+    func release() { continuation?.resume(); continuation = nil }
+}
+private struct HeldBatchKey: ActivityQueueKeyStoring {
+    let gate = HoldGate()
+    func loadOrCreateKey() async throws -> Data { await gate.pass(); return Data(repeating: 6, count: 32) }
+}
+private struct HeldBatchDevice: DeviceRegistrationStateStoring {
+    let device: UUID
+    let gate = HoldGate()
+    func load(for accountID: UUID) async throws -> DeviceRegistrationState { await gate.pass(); return .init(deviceID: device) }
     func save(_ state: DeviceRegistrationState, for accountID: UUID) async throws {}
     func delete(for accountID: UUID) async throws {}
 }
