@@ -90,13 +90,13 @@ final class EncryptedActivityQueueTests: XCTestCase {
     }
 
     // AC-M1
-    func testPrepareBatchDropsRecordsOlderThan24HoursAndFutureRecords() async throws {
+    func testPrepareBatchDropsRecordsOlderThan7DaysAndFutureRecords() async throws {
         let (queue, directory) = try makeQueue()
         defer { try? FileManager.default.removeItem(at: directory) }
         let accountID = UUID(), deviceID = UUID()
         let now = Date(timeIntervalSince1970: 1_790_000_000)
-        _ = try await enqueue(queue, accountID: accountID, deviceID: deviceID, reason: "stale", observedAt: now.addingTimeInterval(-25 * 3_600))
-        let kept = try await enqueue(queue, accountID: accountID, deviceID: deviceID, reason: "kept", observedAt: now.addingTimeInterval(-3_600))
+        _ = try await enqueue(queue, accountID: accountID, deviceID: deviceID, reason: "stale", observedAt: now.addingTimeInterval(-8 * 24 * 3_600))
+        let kept = try await enqueue(queue, accountID: accountID, deviceID: deviceID, reason: "kept", observedAt: now.addingTimeInterval(-25 * 3_600))
         _ = try await enqueue(queue, accountID: accountID, deviceID: deviceID, reason: "future", observedAt: now.addingTimeInterval(1))
 
         let prepared = try await queue.prepareBatch(accountID: accountID, deviceID: deviceID, batchID: UUID(), now: now, drainBacklog: true)
@@ -108,15 +108,15 @@ final class EncryptedActivityQueueTests: XCTestCase {
     }
 
     // AC-M2
-    func testAcceptanceWindowLowerBoundIsInclusive() async throws {
+    func testRetentionPeriodLowerBoundIsInclusive() async throws {
         let (queue, directory) = try makeQueue()
         defer { try? FileManager.default.removeItem(at: directory) }
         let accountID = UUID(), deviceID = UUID()
         let now = Date(timeIntervalSince1970: 1_790_000_000)
         _ = try await enqueue(queue, accountID: accountID, deviceID: deviceID, reason: "just-outside",
-                              observedAt: now.addingTimeInterval(-24 * 3_600 - 0.001))
+                              observedAt: now.addingTimeInterval(-7 * 24 * 3_600 - 0.001))
         let boundary = try await enqueue(queue, accountID: accountID, deviceID: deviceID, reason: "boundary",
-                                         observedAt: now.addingTimeInterval(-24 * 3_600))
+                                         observedAt: now.addingTimeInterval(-7 * 24 * 3_600))
         let atNow = try await enqueue(queue, accountID: accountID, deviceID: deviceID, reason: "now", observedAt: now)
 
         let prepared = try await queue.prepareBatch(accountID: accountID, deviceID: deviceID, batchID: UUID(), now: now, drainBacklog: true)
@@ -139,7 +139,7 @@ final class EncryptedActivityQueueTests: XCTestCase {
         guard case .ready(let original) = stored else { return XCTFail("Expected a stored batch, got \(stored)") }
         XCTAssertEqual(original.items.count, 2)
 
-        let later = start.addingTimeInterval(25 * 3_600)
+        let later = start.addingTimeInterval(7 * 24 * 3_600 + 3_600)
         let unchanged = try await queue.prepareBatch(accountID: accountID, deviceID: deviceID, batchID: UUID(), now: start.addingTimeInterval(3 * 3_600))
         XCTAssertEqual(unchanged, .ready(original))
         let replacementID = UUID()

@@ -18,9 +18,10 @@ public enum ActivityBatchPreparation: Equatable, Sendable {
 public enum ActivityBatchPolicy {
     public static let maximumCount = 200
     public static let maximumBytes = 512 * 1024
-    public static let maximumWait: TimeInterval = 10
-    /// The server refuses records observed more than 24 hours before, or after, its acceptance time.
-    public static let acceptanceWindow: TimeInterval = 24 * 60 * 60
+    public static let maximumWait: TimeInterval = 60
+    /// How long an unsent record is kept, counted from when it was observed. This is not the server's
+    /// acceptance window: the server may refuse an older record, which is then dropped.
+    public static let retentionPeriod: TimeInterval = 7 * 24 * 60 * 60
 
     public struct Selection: Sendable {
         public let batch: ActivityBatch
@@ -83,10 +84,10 @@ extension QueuedActivity {
         }
     }
 
-    /// `now − 24h ≤ observedAt ≤ now`, compared as absolute instants (time zone fields are ignored).
-    func isWithinAcceptanceWindow(now: Date) -> Bool {
+    /// `now − 7d ≤ observedAt ≤ now`, compared as absolute instants (time zone fields are ignored).
+    func isWithinRetentionPeriod(now: Date) -> Bool {
         let observedAt = metadata.observedAt
-        return observedAt <= now && observedAt >= now.addingTimeInterval(-ActivityBatchPolicy.acceptanceWindow)
+        return observedAt <= now && observedAt >= now.addingTimeInterval(-ActivityBatchPolicy.retentionPeriod)
     }
 
     func validateMetadata() throws {

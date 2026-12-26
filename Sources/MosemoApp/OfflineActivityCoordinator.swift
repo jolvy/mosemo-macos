@@ -67,6 +67,7 @@ final class OfflineActivityCoordinator {
     private var generation = 0
     private var isSending = false
     private var sendRequested = false
+    private var immediateSendRequested = false
     private var blockedGeneration: Int?
     private var blockedStatus: String?
     private var sendTask: Task<Void, Never>?
@@ -123,6 +124,10 @@ final class OfflineActivityCoordinator {
             focusSessionID = nil
             focusWindows.removeAll()
         }
+        // A request made before the first account, or before a reactivation, is still pending.
+        if account == nil || (self.account != nil && self.account?.id != account?.id) {
+            immediateSendRequested = false
+        }
         sendTask?.cancel()
         batchWaitTask?.cancel()
         generation += 1
@@ -159,6 +164,14 @@ final class OfflineActivityCoordinator {
             guard generation == currentGeneration else { return }
             publish(count: count, status: "저장소 확인 필요")
         }
+    }
+
+    /// Sends everything queued without waiting for `maximumWait`. A retry delay or a blocked
+    /// state is left as it is.
+    func sendPendingNow() {
+        immediateSendRequested = true
+        batchWaitTask?.cancel()
+        sendNext(generation: generation)
     }
 
     /// Account deletion only: stops collection and sending, lets queued writes finish,
@@ -337,6 +350,10 @@ final class OfflineActivityCoordinator {
             }
             while !Task.isCancelled, generation == expectedGeneration {
                 sendRequested = false
+                if immediateSendRequested {
+                    immediateSendRequested = false
+                    drainBacklog = true
+                }
                 let preparation: ActivityBatchPreparation
                 do {
                     preparation = try await queue.prepareBatch(accountID: account.id, deviceID: deviceID,
@@ -351,6 +368,8 @@ final class OfflineActivityCoordinator {
                 }
                 guard generation == expectedGeneration, !Task.isCancelled else { return }
                 if case .waiting(let delay) = preparation {
+                    // A request made while preparing had no wait to cancel.
+                    if immediateSendRequested { continue }
                     let sleep = sleepBeforeBatch
                     let wait = Task { await sleep(delay) }
                     batchWaitTask = wait

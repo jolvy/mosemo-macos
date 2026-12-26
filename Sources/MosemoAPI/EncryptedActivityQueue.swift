@@ -260,10 +260,10 @@ private final class ActivityQueueDatabase: @unchecked Sendable {
             try transaction {
                 if let batch = try loadBatch(accountID: accountID, deviceID: deviceID, key: key) {
                     // A batch whose content changes must not reuse its batchId.
-                    guard batch.items.contains(where: { !$0.isWithinAcceptanceWindow(now: now) }) else { return .ready(batch) }
+                    guard batch.items.contains(where: { !$0.isWithinRetentionPeriod(now: now) }) else { return .ready(batch) }
                     try clearBatch(accountID: accountID, deviceID: deviceID)
                 }
-                try dropRecordsOutsideAcceptanceWindow(accountID: accountID, deviceID: deviceID, now: now, key: key)
+                try dropRecordsOutsideRetentionPeriod(accountID: accountID, deviceID: deviceID, now: now, key: key)
                 let items = try records(accountID: accountID, deviceID: deviceID, key: key)
                 guard let selection = try ActivityBatchPolicy.select(items, batchID: batchID) else { return .empty }
                 let statement = try prepare("SELECT enqueued_at FROM activity_queue_records WHERE account_id=? AND device_id=? ORDER BY sequence LIMIT 1")
@@ -325,10 +325,10 @@ private final class ActivityQueueDatabase: @unchecked Sendable {
     }
 
     /// Sequence gaps left by deleted records are accepted by the server; sequences are never renumbered.
-    private func dropRecordsOutsideAcceptanceWindow(accountID: UUID, deviceID: UUID, now: Date, key: Data) throws {
+    private func dropRecordsOutsideRetentionPeriod(accountID: UUID, deviceID: UUID, now: Date, key: Data) throws {
         while true {
             let expired = try records(accountID: accountID, deviceID: deviceID, key: key)
-                .filter { !$0.isWithinAcceptanceWindow(now: now) }
+                .filter { !$0.isWithinRetentionPeriod(now: now) }
             if expired.isEmpty { return }
             for item in expired { try deleteRecord(item) }
         }

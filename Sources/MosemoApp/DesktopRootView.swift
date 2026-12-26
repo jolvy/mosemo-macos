@@ -26,6 +26,7 @@ struct DesktopRootView: View {
                     reviewWriter: timelineClient,
                     focusModel: focusModel,
                     focusPageRequested: $focusSessions.focusPageRequested,
+                    timelineOpened: { model.sendPendingActivitiesNow() },
                     agentService: timelineClient,
                     signOut: auth.signOut,
                     deleteAccount: auth.requestAccountDeletion,
@@ -111,6 +112,7 @@ struct MainWorkspaceView: View {
         reviewWriter: any LabelConfirmationWriting,
         focusModel: FocusSessionViewModel,
         focusPageRequested: Binding<Bool> = .constant(false),
+        timelineOpened: @escaping @MainActor () -> Void,
         agentService: (any ActivityAgentServing)? = nil,
         signOut: (() -> Void)?,
         deleteAccount: (() -> Void)? = nil,
@@ -148,7 +150,8 @@ struct MainWorkspaceView: View {
             timeZone: timeZone,
             now: timelineNow ?? .now,
             clock: { timelineNow ?? .now },
-            authenticationFailed: authenticationFailed
+            authenticationFailed: authenticationFailed,
+            timelineOpened: timelineOpened
         ))
         _reviewModel = StateObject(wrappedValue: LabelReviewViewModel(
             fetcher: reviewFetcher,

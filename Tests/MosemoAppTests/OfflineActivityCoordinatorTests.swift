@@ -672,6 +672,36 @@ final class OfflineActivityCoordinatorTests: XCTestCase {
         }
     }
 
+    func testServerRejectionOfOldRecordsInAMixedBatchDropsOnlyThose() async throws {
+        let hour: TimeInterval = 3_600
+        let fixture = try await AcceptanceWindowFixture(error: .activityRecordsOutsideAcceptanceWindow(indices: [0, 2]),
+                                                        ages: [25 * hour, 0, 48 * hour])
+        defer { fixture.remove() }
+
+        await fixture.coordinator.activate(fixture.account)
+        try await fixture.waitUntil { fixture.statuses.values.last == "동기화 완료" }
+
+        let batches = await fixture.client.batches()
+        XCTAssertEqual(batches.map(\.items), [fixture.items, [fixture.items[1]]])
+        XCTAssertEqual(Set(batches.map(\.id)).count, 2)
+    }
+
+    func testServerRejectionOfAWholeOldBatchDropsItAndSendsTheNextOne() async throws {
+        let dayAndAnHour: TimeInterval = 25 * 3_600
+        let fixture = try await AcceptanceWindowFixture(
+            error: .activityRecordsOutsideAcceptanceWindow(indices: Array(0..<200)), recordCount: 201,
+            ages: Array(repeating: dayAndAnHour, count: 200))
+        defer { fixture.remove() }
+
+        await fixture.coordinator.activate(fixture.account)
+        try await fixture.waitUntil { fixture.statuses.values.last == "동기화 완료" }
+
+        let batches = await fixture.client.batches()
+        let pending = try await fixture.queue.count(accountID: fixture.account.id)
+        XCTAssertEqual(batches.map(\.items), [Array(fixture.items.prefix(200)), [fixture.items[200]]])
+        XCTAssertEqual(pending, 0)
+    }
+
     func testInvalidArgumentRejectionDropsIndexedRecordAndResendsRestWithNewBatchID() async throws {
         let fixture = try await AcceptanceWindowFixture(error: .activityBatchRejectedAsInvalid(indices: [1]))
         defer { fixture.remove() }
@@ -967,12 +997,16 @@ private struct AcceptanceWindowFixture {
 
     var databaseURL: URL { directory.appendingPathComponent("queue.sqlite") }
 
-    init(error: MosemoAPIError, laterErrors: [MosemoAPIError] = [], recordCount: Int = 3) async throws {
+    /// `ages` is how long ago each leading record was observed; the others were observed now.
+    init(error: MosemoAPIError, laterErrors: [MosemoAPIError] = [], recordCount: Int = 3,
+         ages: [TimeInterval] = []) async throws {
         queue = try EncryptedActivityQueue(databaseURL: directory.appendingPathComponent("queue.sqlite"), keyStore: QueueTestKeyStore())
         client = QueueTestClient(firstError: error, laterErrors: laterErrors)
         var items: [QueuedActivity] = []
         for number in 1...recordCount {
-            items.append(try await queue.enqueue(accountID: account.id, deviceID: device, observedAt: .now,
+            let age = number <= ages.count ? ages[number - 1] : 0
+            items.append(try await queue.enqueue(accountID: account.id, deviceID: device,
+                                                 observedAt: .now.addingTimeInterval(-age),
                                                  timezoneID: "Asia/Seoul", utcOffsetMinutes: 540) { metadata in
                 .collectionStateChanged(CollectionStateChange(metadata: metadata, state: .active, reason: "record-\(number)"))
             })

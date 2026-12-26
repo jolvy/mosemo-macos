@@ -235,6 +235,7 @@ final class FocusSessionPauseTests: XCTestCase {
             reviewFetcher: MockLabelReviewFetcher.demo,
             reviewWriter: MockLabelConfirmationWriter(),
             focusModel: model,
+            timelineOpened: {},
             signOut: nil
         ))
         window.orderFront(nil)

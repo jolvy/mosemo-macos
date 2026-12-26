@@ -60,7 +60,7 @@ final class TimelineViewTests: XCTestCase {
 
     func testAcceptedUploadRefreshesTheSelectedHistoricalDate() async {
         let fetcher = RecordingFetcher()
-        let model = TimelineViewModel(fetcher: fetcher, timeZone: zone, now: instant(16, 0))
+        let model = TimelineViewModel(fetcher: fetcher, timeZone: zone, now: instant(16, 0), timelineOpened: {})
         await waitUntil { model.loadState == .empty }
         let historical = date(2026, 9, 20)
         model.selectDate(historical)
@@ -109,7 +109,7 @@ final class TimelineViewTests: XCTestCase {
             date: date(), timeZoneID: zone.identifier, segments: [
                 .activity(.init(id: uuid(1), startedAt: instant(15, 0), endedAt: instant(16, 0),
                                 lastObservedAt: instant(16, 0), context: .opaque))
-            ]))), timeZone: zone, now: instant(16, 0))
+            ]))), timeZone: zone, now: instant(16, 0), timelineOpened: {})
         await waitUntil { model.loadState == .loaded }
         XCTAssertEqual(model.axis.height, 1800)
         XCTAssertEqual(model.axis.ticks.first?.label, "00:00")
@@ -134,7 +134,7 @@ final class TimelineViewTests: XCTestCase {
             activity(4, .unclassified, open: true), activity(5, .unclassified, opaque: true),
             .captureGap(.init(id: uuid(6), startedAt: start, endedAt: end, reason: "잠금"))
         ])
-        let model = TimelineViewModel(fetcher: fetcher, timeZone: zone, now: start)
+        let model = TimelineViewModel(fetcher: fetcher, timeZone: zone, now: start, timelineOpened: {})
         await waitUntil { model.loadState == .loaded }
         XCTAssertEqual(model.presentations.map(\.confirmedLabelText), ["개발", "미분류", nil, nil, nil, nil])
         XCTAssertEqual(model.presentations[2].labelStateText, "미확정")
@@ -162,7 +162,7 @@ final class TimelineViewTests: XCTestCase {
                             lastObservedAt: start.addingTimeInterval(bounds.1), context: .opaque))
         }
         let model = TimelineViewModel(fetcher: ImmediateFetcher(result: .success(.init(
-            date: date(), timeZoneID: zone.identifier, segments: records))), timeZone: zone, now: start)
+            date: date(), timeZoneID: zone.identifier, segments: records))), timeZone: zone, now: start, timelineOpened: {})
         await waitUntil { model.loadState == .loaded }
         let segments = model.axis.segments
         XCTAssertEqual(segments.map(\.lane), [0, 1, 2])
@@ -228,7 +228,7 @@ final class TimelineViewTests: XCTestCase {
             (TimelineDate(year: 2026, month: 11, day: 1), 1875.0, 26)
         ] {
             let model = TimelineViewModel(fetcher: ZoneRecordingFetcher(), timeZone: ny,
-                                          now: date.startOfDay(timeZone: ny))
+                                          now: date.startOfDay(timeZone: ny), timelineOpened: {})
             await waitUntil { model.loadState == .empty }
             XCTAssertEqual(model.axis.height, height)
             XCTAssertEqual(model.axis.ticks.count, count)
@@ -252,7 +252,7 @@ final class TimelineViewTests: XCTestCase {
         ]
         let model = TimelineViewModel(fetcher: ImmediateFetcher(result: .success(
             .init(date: date(), timeZoneID: zone.identifier, segments: segments))),
-            timeZone: zone, now: start)
+            timeZone: zone, now: start, timelineOpened: {})
         await waitUntil { model.loadState == .loaded }
         XCTAssertEqual(model.axis.segments.map(\.top), [0, 1725, 975, 1050])
         XCTAssertEqual(model.axis.segments.map(\.height), [75, 75, 0, 0])
@@ -265,7 +265,7 @@ final class TimelineViewTests: XCTestCase {
     func testAxisEntryPositionIsRememberedPerDateAndClearedForAccountChanges() async {
         let account = uuid(90)
         let model = TimelineViewModel(fetcher: ZoneRecordingFetcher(), accountID: account,
-                                      timeZone: zone, now: instant(16, 0), clock: { self.instant(16, 0) })
+                                      timeZone: zone, now: instant(16, 0), clock: { self.instant(16, 0) }, timelineOpened: {})
         await waitUntil { model.loadState == .empty }
         XCTAssertEqual(model.initialAxisOffset(viewportHeight: 400), 1000)
         model.saveAxisOffset(600)
@@ -299,7 +299,7 @@ final class TimelineViewTests: XCTestCase {
             .captureGap(.init(id: uuid(4), startedAt: instant(9, 20), endedAt: nil, reason: "종료 시각 없음")),
             .activity(.init(id: uuid(5), startedAt: instant(9, 21), endedAt: instant(9, 22), lastObservedAt: instant(9, 22), context: .detailed(appName: nil, windowTitle: nil, webURL: nil)))
         ]
-        let model = TimelineViewModel(fetcher: ImmediateFetcher(result: .success(TimelineDay(date: selectedDay, timeZoneID: zone.identifier, segments: expected))), accountID: uuid(99), timeZone: zone, now: selectedDay.startOfDay(timeZone: zone))
+        let model = TimelineViewModel(fetcher: ImmediateFetcher(result: .success(TimelineDay(date: selectedDay, timeZoneID: zone.identifier, segments: expected))), accountID: uuid(99), timeZone: zone, now: selectedDay.startOfDay(timeZone: zone), timelineOpened: {})
         await waitUntil { model.loadState == .loaded }
 
         let entries = model.presentations
@@ -315,11 +315,11 @@ final class TimelineViewTests: XCTestCase {
 
     func testEmptyAndFailureResponsesBecomeDistinctStates() async {
         let emptyDay = date()
-        let empty = TimelineViewModel(fetcher: ImmediateFetcher(result: .success(.init(date: emptyDay, timeZoneID: zone.identifier, segments: []))), timeZone: zone, now: emptyDay.startOfDay(timeZone: zone))
+        let empty = TimelineViewModel(fetcher: ImmediateFetcher(result: .success(.init(date: emptyDay, timeZoneID: zone.identifier, segments: []))), timeZone: zone, now: emptyDay.startOfDay(timeZone: zone), timelineOpened: {})
         await waitUntil { empty.loadState == .empty }
         XCTAssertTrue(empty.presentations.isEmpty)
 
-        let failure = TimelineViewModel(fetcher: ImmediateFetcher(result: .failure(TestError.expected)), timeZone: zone, now: emptyDay.startOfDay(timeZone: zone))
+        let failure = TimelineViewModel(fetcher: ImmediateFetcher(result: .failure(TestError.expected)), timeZone: zone, now: emptyDay.startOfDay(timeZone: zone), timelineOpened: {})
         await waitUntil { if case .failed = failure.loadState { return true }; return false }
         if case .failed(let message) = failure.loadState { XCTAssertFalse(message.isEmpty) }
         else { XCTFail("Expected failure state") }
@@ -330,7 +330,7 @@ final class TimelineViewTests: XCTestCase {
         let fetcher = CountingFetcher(result: .success(.init(date: requested, timeZoneID: zone.identifier, segments: [
             .activity(.init(id: uuid(10), startedAt: instant(9, 0), endedAt: instant(9, 1), lastObservedAt: instant(9, 1), context: .detailed(appName: "Xcode", windowTitle: nil, webURL: nil)))
         ])))
-        let model = TimelineViewModel(fetcher: fetcher, timeZone: zone, now: requested.startOfDay(timeZone: zone))
+        let model = TimelineViewModel(fetcher: fetcher, timeZone: zone, now: requested.startOfDay(timeZone: zone), timelineOpened: {})
         await waitUntil { model.loadState == .loaded }
         let before = await fetcher.count
         model.selectSegment(uuid(10))
@@ -346,7 +346,7 @@ final class TimelineViewTests: XCTestCase {
         let first = date()
         let second = date(2026, 9, 24)
         let fetcher = DelayedFetcher(slowDate: first)
-        let model = TimelineViewModel(fetcher: fetcher, timeZone: zone, now: first.startOfDay(timeZone: zone))
+        let model = TimelineViewModel(fetcher: fetcher, timeZone: zone, now: first.startOfDay(timeZone: zone), timelineOpened: {})
         model.selectDate(second)
         await waitUntil { model.loadState == .empty }
         XCTAssertEqual(model.day?.date, second)
@@ -358,7 +358,7 @@ final class TimelineViewTests: XCTestCase {
     func testAccountChangeClearsCurrentResultAndFetchesForNewAccount() async {
         let requested = date()
         let fetcher = CountingFetcher(result: .success(.init(date: requested, timeZoneID: zone.identifier, segments: [])))
-        let model = TimelineViewModel(fetcher: fetcher, accountID: uuid(20), timeZone: zone, now: requested.startOfDay(timeZone: zone))
+        let model = TimelineViewModel(fetcher: fetcher, accountID: uuid(20), timeZone: zone, now: requested.startOfDay(timeZone: zone), timelineOpened: {})
         await waitUntil { model.loadState == .empty }
 
         model.switchAccount(to: uuid(21))
@@ -377,7 +377,7 @@ final class TimelineViewTests: XCTestCase {
             fetcher: fetcher,
             accountID: uuid(22),
             timeZone: zone,
-            now: requested.startOfDay(timeZone: zone)
+            now: requested.startOfDay(timeZone: zone), timelineOpened: {}
         )
         await waitForRequestCount(1, in: fetcher)
 
@@ -395,7 +395,7 @@ final class TimelineViewTests: XCTestCase {
         let first = date()
         let second = date(2026, 9, 24)
         let fetcher = RecordingFetcher()
-        let model = TimelineViewModel(fetcher: fetcher, timeZone: zone, now: first.startOfDay(timeZone: zone))
+        let model = TimelineViewModel(fetcher: fetcher, timeZone: zone, now: first.startOfDay(timeZone: zone), timelineOpened: {})
         await waitUntil { model.loadState == .empty && model.day?.date == first }
 
         model.selectDate(second)
@@ -412,7 +412,7 @@ final class TimelineViewTests: XCTestCase {
         let response = TimelineDay(date: requested, timeZoneID: zone.identifier, segments: [
             .activity(.init(id: uuid(31), startedAt: instant(9, 0), endedAt: instant(9, 1), lastObservedAt: instant(9, 1), context: .detailed(appName: nil, windowTitle: nil, webURL: nil)))
         ])
-        let model = TimelineViewModel(fetcher: ImmediateFetcher(result: .success(response)), timeZone: zone, now: requested.startOfDay(timeZone: zone))
+        let model = TimelineViewModel(fetcher: ImmediateFetcher(result: .success(response)), timeZone: zone, now: requested.startOfDay(timeZone: zone), timelineOpened: {})
         await waitUntil { model.loadState == .loaded }
 
         XCTAssertEqual(model.presentations.map(\.title), ["상세 활동"])
@@ -423,7 +423,7 @@ final class TimelineViewTests: XCTestCase {
         let newYork = TimeZone(identifier: "America/New_York")!
         let now = ISO8601DateFormatter().date(from: "2026-09-15T01:00:00Z")!
         let fetcher = ZoneRecordingFetcher()
-        let model = TimelineViewModel(fetcher: fetcher, timeZone: newYork, now: now)
+        let model = TimelineViewModel(fetcher: fetcher, timeZone: newYork, now: now, timelineOpened: {})
         await waitUntil { model.loadState == .empty }
 
         XCTAssertEqual(model.selectedDate, date(2026, 9, 14))
@@ -437,7 +437,7 @@ final class TimelineViewTests: XCTestCase {
     func testRefreshRequestsSameDateAndKeepsCurrentSnapshotVisible() async {
         let requested = date()
         let fetcher = ZoneRecordingFetcher(delayNanoseconds: 80_000_000)
-        let model = TimelineViewModel(fetcher: fetcher, timeZone: zone, now: requested.startOfDay(timeZone: zone))
+        let model = TimelineViewModel(fetcher: fetcher, timeZone: zone, now: requested.startOfDay(timeZone: zone), timelineOpened: {})
         await waitUntil { model.loadState == .empty }
 
         model.refresh()
@@ -457,7 +457,7 @@ final class TimelineViewTests: XCTestCase {
         let initial = TimelineDay(date: requested, timeZoneID: zone.identifier, segments: [segment])
         let changed = TimelineDay(date: requested, timeZoneID: zone.identifier, segments: [])
         let fetcher = SequenceTimelineFetcher(results: [.success(initial), .failure(.expected), .success(changed)])
-        let model = TimelineViewModel(fetcher: fetcher, timeZone: zone, now: requested.startOfDay(timeZone: zone))
+        let model = TimelineViewModel(fetcher: fetcher, timeZone: zone, now: requested.startOfDay(timeZone: zone), timelineOpened: {})
         await waitUntil { model.loadState == .loaded }
         model.selectSegment(uuid(61))
 
@@ -480,7 +480,7 @@ final class TimelineViewTests: XCTestCase {
             fetcher: AuthenticationFailureFetcher(),
             timeZone: zone,
             now: requested.startOfDay(timeZone: zone),
-            authenticationFailed: { failureCount += 1 }
+            authenticationFailed: { failureCount += 1 }, timelineOpened: {}
         )
         await waitUntil { failureCount == 1 }
         XCTAssertNil(model.day)

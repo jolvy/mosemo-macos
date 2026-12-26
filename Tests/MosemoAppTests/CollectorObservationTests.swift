@@ -281,7 +281,7 @@ final class CollectorObservationTests: XCTestCase {
         let client = ObservationAPIClient()
         let account = Account(id: UUID(), provider: .kakao, createdAt: .now, lastAuthenticatedAt: .now, timeZoneID: "Asia/Seoul")
         let deviceID = UUID()
-        model.configureSynchronization(client: client, deviceStateStore: ObservationDeviceStore(deviceID: deviceID), queue: queue, batchClock: { [batchNow = source.date(60)] in batchNow })
+        model.configureSynchronization(client: client, deviceStateStore: ObservationDeviceStore(deviceID: deviceID), queue: queue, batchClock: { [batchNow = source.date(120)] in batchNow })
         await model.synchronizationAccountChanged(account)
         try await waitUntilAsync { await client.observations().count == 1 }
 
@@ -344,6 +344,29 @@ final class CollectorObservationTests: XCTestCase {
         await model.synchronizationAccountChanged(nil)
     }
 
+    func testImmediateSendDeliversQueuedRecordsBeforeTheBatchDelay() async throws {
+        let source = ObservationSource()
+        let model = source.makeCollector()
+        await waitUntil { model.events.count == 1 }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let queue = try EncryptedActivityQueue(databaseURL: directory.appendingPathComponent("queue.sqlite"), keyStore: ObservationQueueKeyStore())
+        let client = ObservationAPIClient()
+        let account = Account(id: UUID(), provider: .kakao, createdAt: .now, lastAuthenticatedAt: .now, timeZoneID: "Asia/Seoul")
+        model.configureSynchronization(client: client, deviceStateStore: ObservationDeviceStore(deviceID: UUID()), queue: queue, batchClock: { [batchNow = source.date(30)] in batchNow })
+        await model.synchronizationAccountChanged(account)
+        try await waitUntilAsync { try await queue.count(accountID: account.id) == 2 }
+        try await Task.sleep(for: .milliseconds(50))
+        let sentBefore = await client.observations()
+        XCTAssertTrue(sentBefore.isEmpty)
+
+        model.sendPendingActivitiesNow()
+        try await waitUntilAsync { await client.observations().count == 1 }
+        await client.finishNextObservation()
+        try await waitUntilAsync { try await queue.count(accountID: account.id) == 0 }
+        await model.synchronizationAccountChanged(nil)
+    }
+
     func testPeriodicProtectedBrowserObservationsPersistOnlyOpaqueContext() async throws {
         let source = ObservationSource()
         source.bundleID = ChromeAppleEventClient.bundleID
@@ -360,7 +383,7 @@ final class CollectorObservationTests: XCTestCase {
         let client = ObservationAPIClient()
         let account = Account(id: UUID(), provider: .kakao, createdAt: .now, lastAuthenticatedAt: .now, timeZoneID: "Asia/Seoul")
         let deviceID = UUID()
-        model.configureSynchronization(client: client, deviceStateStore: ObservationDeviceStore(deviceID: deviceID), queue: queue, batchClock: { [batchNow = source.date(60)] in batchNow })
+        model.configureSynchronization(client: client, deviceStateStore: ObservationDeviceStore(deviceID: deviceID), queue: queue, batchClock: { [batchNow = source.date(120)] in batchNow })
         await model.synchronizationAccountChanged(account)
         try await waitUntilAsync { await client.observations().count == 1 }
         source.advance(to: 5)
