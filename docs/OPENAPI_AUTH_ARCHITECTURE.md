@@ -475,7 +475,13 @@ Release archive가 통과했다. 실제 Kakao 계정을 사용하는 end-to-end 
 
 현재 OpenAPI의 `ValidationDetail`은 `loc`, `msg`, `type`만 공개하며 생성된
 Swift 타입도 같은 필드를 반영한다. wrapper는 422 본문을 해석하지 않고 HTTP
-status를 `validationFailed`로 매핑한다.
+status를 `validationFailed`로 매핑한다. 활동 묶음 전송은 예외로 `error.status`와 `loc`을
+읽는다. `INVALID_ARGUMENT`는 `activityBatchRejectedAsInvalid(indices:)`로 바꾼다.
+`details`가 비어 있거나, 묶음의 레코드를 가리키는 것으로 읽을 수 없는 `loc`이 하나라도 있으면
+`indices`는 묶음 전체를 뜻하는 `nil`이다. `ACTIVITY_RECORD_OUTSIDE_ACCEPTANCE_WINDOW`는
+`activityRecordsOutsideAcceptanceWindow`로 바꾸되, `details`가 비어 있거나 위치를 읽을 수
+없으면 `validationFailed`다. 본문이나 `status`를 읽을 수 없거나 그 밖의 `status`여도
+`validationFailed`다.
 
 ## 의도적으로 제외한 것
 

@@ -167,7 +167,7 @@ final class EncryptedActivityQueueTests: XCTestCase {
 
         for invalid in [[], [3], [-1]] {
             do {
-                try await queue.dropRecordsOutsideAcceptanceWindow(batch, indices: invalid)
+                try await queue.dropRejectedRecords(batch, indices: invalid)
                 XCTFail("Expected invalid indices \(invalid) to keep the batch")
             } catch {
                 XCTAssertEqual(error as? MosemoAPIError, .activityQueueStorageFailed)
@@ -176,7 +176,7 @@ final class EncryptedActivityQueueTests: XCTestCase {
         let untouched = try await queue.count(accountID: accountID)
         XCTAssertEqual(untouched, 3)
 
-        try await queue.dropRecordsOutsideAcceptanceWindow(batch, indices: [1])
+        try await queue.dropRejectedRecords(batch, indices: [1])
         let next = try await queue.prepareBatch(accountID: accountID, deviceID: deviceID, batchID: UUID(), now: now, drainBacklog: true)
         guard case .ready(let remaining) = next else { return XCTFail("Expected a new batch, got \(next)") }
         XCTAssertNotEqual(remaining.id, batch.id)

@@ -263,7 +263,9 @@ final class OfflineActivityCoordinator {
         payload: PendingPayload
     ) {
         let timezone = TimeZone.current
-        let focusSessionID = focusSession(at: observedAt)
+        // The server rejects a `suspended` record that carries a focus session.
+        let focusSessionID: UUID? = if case .collectionStateChanged(.suspended, _) = payload { nil }
+            else { focusSession(at: observedAt) }
         if let focusSessionID { onFocusRecordLinked(focusSessionID, observedAt) }
         pendingWrites.append(PendingWrite(
             accountID: accountID,
@@ -398,10 +400,15 @@ final class OfflineActivityCoordinator {
                             return
                         }
                     }
-                    if case .activityRecordsOutsideAcceptanceWindow(let indices) = error {
+                    let rejectedIndices: [Int]? = switch error {
+                    case .activityRecordsOutsideAcceptanceWindow(let indices): indices
+                    case .activityBatchRejectedAsInvalid(let indices): indices ?? Array(batch.items.indices)
+                    default: nil
+                    }
+                    if let rejectedIndices {
                         do {
-                            try await queue.dropRecordsOutsideAcceptanceWindow(batch, indices: indices,
-                                                                               authorizationID: authorizationID)
+                            try await queue.dropRejectedRecords(batch, indices: rejectedIndices,
+                                                                authorizationID: authorizationID)
                             drainBacklog = true
                             continue
                         } catch {
