@@ -672,6 +672,118 @@ final class OfflineActivityCoordinatorTests: XCTestCase {
         }
     }
 
+    func testInvalidArgumentRejectionDropsIndexedRecordAndResendsRestWithNewBatchID() async throws {
+        let fixture = try await AcceptanceWindowFixture(error: .activityBatchRejectedAsInvalid(indices: [1]))
+        defer { fixture.remove() }
+
+        await fixture.coordinator.activate(fixture.account)
+        try await fixture.waitUntil { fixture.statuses.values.last == "동기화 완료" }
+
+        let batches = await fixture.client.batches()
+        XCTAssertEqual(batches.count, 2)
+        guard batches.count == 2 else { return }
+        XCTAssertEqual(batches[0].items, fixture.items)
+        XCTAssertNotEqual(batches[1].id, batches[0].id)
+        XCTAssertEqual(batches[1].items, [fixture.items[0], fixture.items[2]])
+        XCTAssertFalse(fixture.statuses.values.contains("조치 필요 · 기록 보존 중"))
+        XCTAssertEqual(fixture.statuses.values.last, "동기화 완료")
+    }
+
+    func testInvalidArgumentRejectionOfWholeBatchDropsItAndSendsTheFollowingRecords() async throws {
+        let fixture = try await AcceptanceWindowFixture(error: .activityBatchRejectedAsInvalid(indices: nil),
+                                                        recordCount: 201)
+        defer { fixture.remove() }
+
+        await fixture.coordinator.activate(fixture.account)
+        try await fixture.waitUntil { fixture.statuses.values.last == "동기화 완료" }
+
+        let batches = await fixture.client.batches()
+        let pending = try await fixture.queue.count(accountID: fixture.account.id)
+        XCTAssertEqual(batches.map(\.items.count), [200, 1])
+        XCTAssertEqual(batches.last?.items, [fixture.items[200]])
+        XCTAssertEqual(pending, 0)
+        XCTAssertFalse(fixture.statuses.values.contains("조치 필요 · 기록 보존 중"))
+    }
+
+    func testRepeatedInvalidArgumentRejectionsEndWhenTheQueueIsEmpty() async throws {
+        let rejection = MosemoAPIError.activityBatchRejectedAsInvalid(indices: [0])
+        let fixture = try await AcceptanceWindowFixture(error: rejection, laterErrors: [rejection, rejection])
+        defer { fixture.remove() }
+
+        await fixture.coordinator.activate(fixture.account)
+        try await fixture.waitUntil { fixture.statuses.values.last == "동기화 완료" }
+
+        let batches = await fixture.client.batches()
+        let pending = try await fixture.queue.count(accountID: fixture.account.id)
+        XCTAssertEqual(batches.map(\.items), [fixture.items, Array(fixture.items[1...]), [fixture.items[2]]])
+        XCTAssertEqual(pending, 0)
+    }
+
+    func testStorageFailureWhileDroppingKeepsRecordsAndBatchAndStopsSending() async throws {
+        let fixture = try await AcceptanceWindowFixture(error: .activityBatchRejectedAsInvalid(indices: [1]))
+        defer { fixture.remove() }
+        // Fails after the record delete, so only a single transaction keeps the record.
+        var database: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(fixture.databaseURL.path, &database), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(database, "CREATE TRIGGER fail_drop BEFORE DELETE ON activity_queue_batches BEGIN SELECT RAISE(ABORT,'test failure'); END", nil, nil, nil), SQLITE_OK)
+        sqlite3_close(database)
+
+        await fixture.coordinator.activate(fixture.account)
+        try await fixture.waitUntil { fixture.statuses.values.last == "조치 필요 · 기록 보존 중" }
+        fixture.coordinator.recordCollectionState(.active, reason: "after-failure")
+        try await fixture.waitUntil { try await fixture.queue.count(accountID: fixture.account.id) == 4 }
+        try await Task.sleep(for: .milliseconds(100))
+
+        let batches = await fixture.client.batches()
+        XCTAssertEqual(batches.count, 1)
+        XCTAssertEqual(try activityQueueRowCounts(fixture.databaseURL, accountID: fixture.account.id), [4, 1, 1])
+        XCTAssertEqual(fixture.statuses.values.last, "조치 필요 · 기록 보존 중")
+    }
+
+    func testAuthenticationAndDeviceRejectionsKeepQueueAndNeedAction() async throws {
+        for error in [MosemoAPIError.authenticationRequired, .activityDeviceNotFound] {
+            let fixture = try await AcceptanceWindowFixture(error: error)
+            defer { fixture.remove() }
+
+            await fixture.coordinator.activate(fixture.account)
+            try await fixture.waitUntil { fixture.statuses.values.last == "조치 필요 · 기록 보존 중" }
+
+            let batches = await fixture.client.batches()
+            let pending = try await fixture.queue.count(accountID: fixture.account.id)
+            XCTAssertEqual(batches.count, 1, "\(error)")
+            XCTAssertEqual(pending, 3, "\(error)")
+        }
+    }
+
+    func testRestartUnblocksAStoredBatchTheServerRejectsAsInvalid() async throws {
+        let fixture = try await AcceptanceWindowFixture(error: .validationFailed)
+        defer { fixture.remove() }
+        await fixture.coordinator.activate(fixture.account)
+        try await fixture.waitUntil { fixture.statuses.values.last == "조치 필요 · 기록 보존 중" }
+        await fixture.coordinator.activate(nil)
+        let stored = await fixture.client.batches()
+
+        let reopened = try EncryptedActivityQueue(databaseURL: fixture.databaseURL, keyStore: QueueTestKeyStore())
+        let client = QueueTestClient(firstError: .activityBatchRejectedAsInvalid(indices: [1]))
+        let statuses = StatusRecorder()
+        let restarted = OfflineActivityCoordinator(queue: reopened, client: client,
+            deviceStateStore: QueueTestDeviceStore(deviceID: fixture.device),
+            batchClock: { .now.addingTimeInterval(ActivityBatchPolicy.maximumWait) },
+            onStatus: { _, status in statuses.values.append(status) })
+        await restarted.activate(fixture.account)
+        try await fixture.waitUntil { statuses.values.last == "동기화 완료" }
+
+        let replayed = await client.batches()
+        XCTAssertEqual(replayed.count, 2)
+        guard replayed.count == 2 else { return }
+        XCTAssertEqual(replayed.first?.id, stored.first?.id)
+        XCTAssertEqual(replayed.first?.body, stored.first?.body)
+        XCTAssertNotEqual(replayed[1].id, replayed[0].id)
+        XCTAssertEqual(replayed[1].items, [fixture.items[0], fixture.items[2]])
+        let pending = try await reopened.count(accountID: fixture.account.id)
+        XCTAssertEqual(pending, 0)
+    }
+
     func testRecordInATimezoneTheServerRejectsDoesNotBlockTheQueue() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -797,15 +909,15 @@ private actor QueueTestClient: MosemoAPIClient {
     private var sentSequences: [Int] = []
     private var activeRequests = 0
     private var maximumRequests = 0
-    private var firstError: MosemoAPIError?
+    private var errors: [MosemoAPIError]
     private var sentRecords: [ActivityRecord] = []
     private var sentBatches: [ActivityBatch] = []
     private let mismatchedAcknowledgement: Bool
     private let onRecord: @Sendable () -> Void
 
-    init(firstError: MosemoAPIError? = nil, mismatchedAcknowledgement: Bool = false,
+    init(firstError: MosemoAPIError? = nil, laterErrors: [MosemoAPIError] = [], mismatchedAcknowledgement: Bool = false,
          onRecord: @escaping @Sendable () -> Void = {}) {
-        self.firstError = firstError
+        errors = [firstError].compactMap { $0 } + laterErrors
         self.mismatchedAcknowledgement = mismatchedAcknowledgement
         self.onRecord = onRecord
     }
@@ -827,10 +939,7 @@ private actor QueueTestClient: MosemoAPIClient {
         maximumRequests = max(maximumRequests, activeRequests)
         try await Task.sleep(for: .milliseconds(20))
         activeRequests -= 1
-        if let firstError {
-            self.firstError = nil
-            throw firstError
-        }
+        if !errors.isEmpty { throw errors.removeFirst() }
         return ActivityBatchResult(batchID: mismatchedAcknowledgement ? UUID() : batch.id)
     }
 
@@ -856,14 +965,16 @@ private struct AcceptanceWindowFixture {
     let coordinator: OfflineActivityCoordinator
     let items: [QueuedActivity]
 
-    init(error: MosemoAPIError) async throws {
+    var databaseURL: URL { directory.appendingPathComponent("queue.sqlite") }
+
+    init(error: MosemoAPIError, laterErrors: [MosemoAPIError] = [], recordCount: Int = 3) async throws {
         queue = try EncryptedActivityQueue(databaseURL: directory.appendingPathComponent("queue.sqlite"), keyStore: QueueTestKeyStore())
-        client = QueueTestClient(firstError: error)
+        client = QueueTestClient(firstError: error, laterErrors: laterErrors)
         var items: [QueuedActivity] = []
-        for reason in ["first", "second", "third"] {
+        for number in 1...recordCount {
             items.append(try await queue.enqueue(accountID: account.id, deviceID: device, observedAt: .now,
                                                  timezoneID: "Asia/Seoul", utcOffsetMinutes: 540) { metadata in
-                .collectionStateChanged(CollectionStateChange(metadata: metadata, state: .active, reason: reason))
+                .collectionStateChanged(CollectionStateChange(metadata: metadata, state: .active, reason: "record-\(number)"))
             })
         }
         self.items = items

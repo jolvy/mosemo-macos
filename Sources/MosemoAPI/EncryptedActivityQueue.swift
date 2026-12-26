@@ -120,10 +120,11 @@ public actor EncryptedActivityQueue {
         return try database.splitRejectedBatch(batch, newBatchID: newBatchID, key: key)
     }
 
-    /// Only call after an explicit HTTP 422 `ACTIVITY_RECORD_OUTSIDE_ACCEPTANCE_WINDOW` for `batch`.
+    /// Only call after an explicit HTTP 422 `ACTIVITY_RECORD_OUTSIDE_ACCEPTANCE_WINDOW` or
+    /// `INVALID_ARGUMENT` for `batch`.
     /// Deletes the indexed records and the pending batch; the next `prepareBatch` builds a new batchId.
-    public func dropRecordsOutsideAcceptanceWindow(_ batch: ActivityBatch, indices: [Int],
-                                                   authorizationID: UUID? = nil) async throws {
+    public func dropRejectedRecords(_ batch: ActivityBatch, indices: [Int],
+                                    authorizationID: UUID? = nil) async throws {
         let key = try await keyStore.loadOrCreateKey()
         if let authorizationID, batchAuthorizationID != authorizationID { throw MosemoAPIError.authenticationRequired }
         try database.dropRejectedRecords(batch, indices: indices, key: key)

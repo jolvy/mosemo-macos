@@ -398,10 +398,15 @@ final class OfflineActivityCoordinator {
                             return
                         }
                     }
-                    if case .activityRecordsOutsideAcceptanceWindow(let indices) = error {
+                    let rejectedIndices: [Int]? = switch error {
+                    case .activityRecordsOutsideAcceptanceWindow(let indices): indices
+                    case .activityBatchRejectedAsInvalid(let indices): indices ?? Array(batch.items.indices)
+                    default: nil
+                    }
+                    if let rejectedIndices {
                         do {
-                            try await queue.dropRecordsOutsideAcceptanceWindow(batch, indices: indices,
-                                                                               authorizationID: authorizationID)
+                            try await queue.dropRejectedRecords(batch, indices: rejectedIndices,
+                                                                authorizationID: authorizationID)
                             drainBacklog = true
                             continue
                         } catch {

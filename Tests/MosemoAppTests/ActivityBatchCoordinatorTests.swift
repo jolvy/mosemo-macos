@@ -79,6 +79,33 @@ final class ActivityBatchCoordinatorTests: XCTestCase {
         }
     }
 
+    func testLateInvalidArgumentRejectionAfterLogoutOrAccountSwitchDropsNothing() async throws {
+        for switchesAccount in [false, true] {
+            let fixture = try BatchFixture()
+            defer { fixture.remove() }
+            let clock = BatchTestClock()
+            let sleeper = BatchSleepGate()
+            let client = ControlledBatchClient(holds: true)
+            _ = try await fixture.enqueue(at: clock.now().addingTimeInterval(-20))
+            let other = Account(id: UUID(), provider: .kakao, createdAt: .now, lastAuthenticatedAt: .now, timeZoneID: "Asia/Seoul")
+            _ = try await fixture.enqueue(accountID: other.id, at: clock.now().addingTimeInterval(-20))
+            let coordinator = fixture.coordinator(client: client, clock: clock, sleeper: sleeper)
+            await coordinator.activate(fixture.account)
+            await eventually { await client.batches().count == 1 }
+            await coordinator.activate(switchesAccount ? other : nil)
+            await client.release(error: .activityBatchRejectedAsInvalid(indices: nil))
+            // The next request can only start once the rejected send has finished.
+            if !switchesAccount { await coordinator.activate(fixture.account) }
+            await eventually { await client.batches().count == 2 }
+            let oldCount = try await fixture.queue.count(accountID: fixture.account.id)
+            let otherCount = try await fixture.queue.count(accountID: other.id)
+            XCTAssertEqual(oldCount, 1)
+            XCTAssertEqual(otherCount, 1)
+            await coordinator.activate(nil)
+            await client.release()
+        }
+    }
+
     func testResponseLossAndNewEnqueueRetryIdenticalIDAndBodyThenDrainBacklog() async throws {
         let fixture = try BatchFixture()
         defer { fixture.remove() }
