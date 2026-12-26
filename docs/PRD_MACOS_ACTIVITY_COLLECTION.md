@@ -306,7 +306,7 @@ Device의 로컬 대기열이 비었는지 알 수 없으므로 기존 Device의
 
 ### FR-TIM. 시간 정보
 
-- **FR-TIM-01** 각 레코드는 UTC `observed_at`, 당시 `timezone_id`, `utc_offset_minutes`를 포함해야 한다.
+- **FR-TIM-01** 각 레코드는 UTC `observed_at`, 당시 `timezone_id`, `utc_offset_minutes`를 포함해야 한다. 서버가 받지 않는 시간대 이름은 `UTC`로 보낸다.
 - **FR-TIM-02** 로컬에 저장한 `observed_at`은 네트워크 복구나 재전송 시각으로 바꾸지 않아야 한다.
 - **FR-TIM-03** 앱이 오프라인 수집 중 큰 벽시계 변경을 감지하면 영향을 받은 기간의 시간 순서 정확성을 보장할 수 없다고 사용자에게 알려야 한다. 저장된 `observed_at`을 추정값으로 교정하지 않아야 한다.
 
