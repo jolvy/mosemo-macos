@@ -48,6 +48,12 @@ struct CollectorObservationEnvironment {
     var readJanus: (() async -> JanusTab?)? = nil
     var readApplicationWindow: ((String) async -> ApplicationWindowReadResult)? = nil
     var isAccessibilityTrusted: () -> Bool = { AXIsProcessTrusted() }
+    var frontmostProcessID: () -> pid_t? = {
+        NSWorkspace.shared.frontmostApplication.flatMap { $0.processIdentifier > 0 ? $0.processIdentifier : nil }
+    }
+    var subscribeApplicationWindow: ((pid_t, @escaping @MainActor (ApplicationWindowSignal) -> Void)
+        -> any ApplicationWindowSubscribing)? = nil
+    var wait: (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
     var captureReturnAnchor: (() -> ReturnAnchorDescriptor?)? = nil
     var initialTrackingEnabled: Bool? = nil
     var persistTrackingPreference = true
@@ -94,6 +100,12 @@ final class CollectorViewModel: ObservableObject {
     private var firefoxPollInFlight = false
     private var applicationWindowPollInFlight = false
     private var applicationWindowTransition: ActivityTransitionType?
+    private var lastApplicationWindowResult: ApplicationWindowReadResult?
+    private var windowSubscription: (any ApplicationWindowSubscribing)?
+    private var windowSubscriptionID: UUID?
+    private var windowSubscriptionAwaitsPermission = false
+    private var pendingWindowNotification: (includesFocusChange: Bool, delayElapsed: Bool)?
+    private var windowNotificationDelay: Task<Void, Never>?
     private var chromeRestartPending = false
     private var lastChromePollCompletedAt: Date?
     private var lastFirefoxPollCompletedAt: Date?
@@ -473,6 +485,7 @@ final class CollectorViewModel: ObservableObject {
         firefoxObservation = nil
         lastChromePollCompletedAt = nil
         lastFirefoxPollCompletedAt = nil
+        stopWindowSubscription()
 
         applicationWindowTransition = nil
         let transition: ActivityTransitionType = initial ? .initialContext : .appSwitch
@@ -488,8 +501,69 @@ final class CollectorViewModel: ObservableObject {
         } else {
             browserApplicationTransition = nil
             applicationWindowTransition = transition
+            subscribeToApplicationWindow(bundleID: bundleID)
             pollApplicationWindow(bundleID: bundleID, transition: transition)
         }
+    }
+
+    private func subscribeToApplicationWindow(bundleID: String) {
+        windowSubscriptionAwaitsPermission = !environment.isAccessibilityTrusted()
+        guard !windowSubscriptionAwaitsPermission,
+              environment.frontmostBundleID() == bundleID,
+              let processID = environment.frontmostProcessID() else { return }
+
+        let id = UUID()
+        windowSubscriptionID = id
+        let onSignal: @MainActor (ApplicationWindowSignal) -> Void = { [weak self] signal in
+            self?.handleWindowSignal(signal, subscriptionID: id)
+        }
+        if let subscribe = environment.subscribeApplicationWindow {
+            windowSubscription = subscribe(processID, onSignal)
+        } else {
+            windowSubscription = ApplicationWindowSubscription(
+                processID: processID,
+                queue: applicationWindowQueue,
+                windowClient: applicationWindowClient,
+                onSignal: onSignal
+            )
+        }
+    }
+
+    private func stopWindowSubscription() {
+        windowSubscription?.cancel()
+        windowSubscription = nil
+        windowSubscriptionID = nil
+        windowNotificationDelay?.cancel()
+        pendingWindowNotification = nil
+    }
+
+    /// Notifications only say that the window should be read again. The first one starts a fixed wait
+    /// and later ones join that read, so a constantly changing title cannot postpone it.
+    private func handleWindowSignal(_ signal: ApplicationWindowSignal, subscriptionID: UUID) {
+        guard subscriptionID == windowSubscriptionID else { return }
+        let isFocusChange = signal == .focusedWindowChanged
+        if pendingWindowNotification != nil {
+            if isFocusChange { pendingWindowNotification?.includesFocusChange = true }
+            return
+        }
+        pendingWindowNotification = (includesFocusChange: isFocusChange, delayElapsed: false)
+        windowNotificationDelay = Task { [weak self, wait = environment.wait] in
+            await wait(0.5)
+            guard !Task.isCancelled, let self else { return }
+            self.pendingWindowNotification?.delayElapsed = true
+            self.readNotifiedWindowIfReady()
+        }
+    }
+
+    private func readNotifiedWindowIfReady() {
+        guard let pending = pendingWindowNotification, pending.delayElapsed,
+              !applicationWindowPollInFlight, let bundleID = activeBundleID else { return }
+        pendingWindowNotification = nil
+        pollApplicationWindow(
+            bundleID: bundleID,
+            transition: .applicationWindowChange,
+            skipsUnchangedResult: !pending.includesFocusChange
+        )
     }
 
     private func emitApplicationObservation(
@@ -513,7 +587,11 @@ final class CollectorViewModel: ObservableObject {
            countsAsDetection: transition == .appSwitch)
     }
 
-    private func pollApplicationWindow(bundleID: String, transition: ActivityTransitionType) {
+    private func pollApplicationWindow(
+        bundleID: String,
+        transition: ActivityTransitionType,
+        skipsUnchangedResult: Bool = false
+    ) {
         guard collectionAllowed,
               environment.frontmostBundleID() == bundleID,
               !applicationWindowPollInFlight else { return }
@@ -524,6 +602,8 @@ final class CollectorViewModel: ObservableObject {
             guard let self else { return }
             let result = await self.readApplicationWindow(bundleID: bundleID)
             self.applicationWindowPollInFlight = false
+            // Runs after the handling below, so a waiting notification reads once this result is recorded.
+            defer { self.readNotifiedWindowIfReady() }
             guard self.collectionAllowed,
                   self.observationGeneration == generation,
                   self.environment.frontmostBundleID() == bundleID else {
@@ -533,6 +613,12 @@ final class CollectorViewModel: ObservableObject {
 
             let transition = self.applicationWindowTransition ?? transition
             self.applicationWindowTransition = nil
+            // An app switch read keeps its own transition and is recorded even when nothing differs.
+            if skipsUnchangedResult, transition == .applicationWindowChange,
+               result == self.lastApplicationWindowResult {
+                return
+            }
+            self.lastApplicationWindowResult = result
             switch result {
             case .noFocusedWindow:
                 self.accessibilityPermission = .granted
@@ -952,6 +1038,8 @@ final class CollectorViewModel: ObservableObject {
         firefoxObservation = nil
         lastChromePollCompletedAt = nil
         lastFirefoxPollCompletedAt = nil
+        stopWindowSubscription()
+        lastApplicationWindowResult = nil
         pendingExpectedTransition = nil
         currentAnchor = nil
         anchorStore.removeAll()
@@ -991,9 +1079,15 @@ final class CollectorViewModel: ObservableObject {
     func pollCurrentActivity() {
         // Settings can change while Chrome is frontmost or tracking is disabled.
         // Refresh without prompting rather than waiting for a successful AX window read.
-        accessibilityPermission = environment.isAccessibilityTrusted() ? .granted : .denied
+        let isAccessibilityTrusted = environment.isAccessibilityTrusted()
+        accessibilityPermission = isAccessibilityTrusted ? .granted : .denied
+        if !isAccessibilityTrusted, windowSubscription != nil {
+            stopWindowSubscription()
+            windowSubscriptionAwaitsPermission = true
+        }
         guard collectionAllowed else { return }
         guard let bundleID = environment.frontmostBundleID() else {
+            stopWindowSubscription()
             if activeBundleID != nil { observationGeneration += 1 }
             activeBundleID = nil
             browserApplicationTransition = nil
@@ -1009,7 +1103,18 @@ final class CollectorViewModel: ObservableObject {
             pollFirefoxIfNeeded()
         } else if bundleID == JanusTabClient.bundleID {
             pollJanusIfNeeded()
-        } else if periodicObservationDue {
+        } else {
+            if isAccessibilityTrusted, windowSubscriptionAwaitsPermission {
+                subscribeToApplicationWindow(bundleID: bundleID)
+            }
+            guard periodicObservationDue else { return }
+            if isAccessibilityTrusted, !applicationWindowPollInFlight {
+                if let windowSubscription {
+                    windowSubscription.registerMissingNotifications()
+                } else {
+                    subscribeToApplicationWindow(bundleID: bundleID)
+                }
+            }
             pollApplicationWindow(bundleID: bundleID, transition: .periodicObservation)
         }
     }

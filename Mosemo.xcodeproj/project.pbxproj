@@ -27,6 +27,7 @@
 		200000000000000000000029 /* TimelineUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 300000000000000000000029 /* TimelineUITests.swift */; };
 		200000000000000000000031 /* OfflineActivityCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 300000000000000000000031 /* OfflineActivityCoordinator.swift */; };
 		200000000000000000000032 /* ApplicationWindowContextClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 300000000000000000000032 /* ApplicationWindowContextClient.swift */; };
+		200000000000000000000033 /* ApplicationWindowSubscription.swift in Sources */ = {isa = PBXBuildFile; fileRef = 300000000000000000000033 /* ApplicationWindowSubscription.swift */; };
 
 		200000000000000000000041 /* CollectorCore in Frameworks */ = {isa = PBXBuildFile; productRef = B00000000000000000000001 /* CollectorCore */; };
 		200000000000000000000042 /* MosemoAPI in Frameworks */ = {isa = PBXBuildFile; productRef = B00000000000000000000002 /* MosemoAPI */; };
@@ -62,6 +63,7 @@
 		300000000000000000000029 /* TimelineUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimelineUITests.swift; sourceTree = "<group>"; };
 		300000000000000000000031 /* OfflineActivityCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineActivityCoordinator.swift; sourceTree = "<group>"; };
 		300000000000000000000032 /* ApplicationWindowContextClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApplicationWindowContextClient.swift; sourceTree = "<group>"; };
+		300000000000000000000033 /* ApplicationWindowSubscription.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApplicationWindowSubscription.swift; sourceTree = "<group>"; };
 		300000000000000000000025 /* MosemoUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MosemoUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 
 		300000000000000000000030 /* Mosemo.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Mosemo.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -118,6 +120,7 @@
 				3000000000000000000000C4 /* AnswerEvidencePresentation.swift */,
 				3000000000000000000000C5 /* AnswerEvidenceView.swift */,
 				300000000000000000000032 /* ApplicationWindowContextClient.swift */,
+				300000000000000000000033 /* ApplicationWindowSubscription.swift */,
 				300000000000000000000012 /* CollectorViewModel.swift */,
 				300000000000000000000013 /* ChromeAppleEventClient.swift */,
 				300000000000000000000016 /* SystemEventsClient.swift */,
@@ -243,6 +246,7 @@
 				2000000000000000000000C4 /* AnswerEvidencePresentation.swift in Sources */,
 				2000000000000000000000C5 /* AnswerEvidenceView.swift in Sources */,
 				200000000000000000000032 /* ApplicationWindowContextClient.swift in Sources */,
+				200000000000000000000033 /* ApplicationWindowSubscription.swift in Sources */,
 				200000000000000000000012 /* CollectorViewModel.swift in Sources */,
 				200000000000000000000013 /* ChromeAppleEventClient.swift in Sources */,
 				200000000000000000000016 /* SystemEventsClient.swift in Sources */,
