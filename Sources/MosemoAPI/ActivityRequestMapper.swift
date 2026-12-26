@@ -17,7 +17,7 @@ enum ActivityRequestMapper {
                     observedAt: metadata.observedAt,
                     recordType: .activityObservation,
                     sequence: metadata.sequence,
-                    timezoneId: try timezone(metadata.timezoneID),
+                    timezoneId: timezone(metadata.timezoneID),
                     utcOffsetMinutes: metadata.utcOffsetMinutes
                 )),
                 metadata.eventID
@@ -37,7 +37,7 @@ enum ActivityRequestMapper {
                     recordType: .collectionStateChanged,
                     sequence: metadata.sequence,
                     state: state,
-                    timezoneId: try timezone(metadata.timezoneID),
+                    timezoneId: timezone(metadata.timezoneID),
                     utcOffsetMinutes: metadata.utcOffsetMinutes
                 )),
                 metadata.eventID
@@ -47,16 +47,10 @@ enum ActivityRequestMapper {
 
     private static func timezone(
         _ value: String
-    ) throws -> Components.Schemas.Timezone {
-        // Foundation reports UTC as GMT on macOS (including CI runners).
-        switch value {
-        case "GMT", "Etc/GMT", "Etc/UTC": return .utc
-        default: break
-        }
-        guard let timezone = Components.Schemas.Timezone(rawValue: value) else {
-            throw MosemoAPIError.validationFailed
-        }
-        return timezone
+    ) -> Components.Schemas.Timezone {
+        // Names the server rejects (including Foundation's GMT for UTC) are sent as UTC;
+        // utcOffsetMinutes still carries the local offset.
+        Components.Schemas.Timezone(rawValue: value) ?? .utc
     }
 
     private static func context(

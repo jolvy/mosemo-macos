@@ -183,6 +183,34 @@ final class EncryptedActivityQueueTests: XCTestCase {
         XCTAssertEqual(remaining.items, [items[0], items[2]])
     }
 
+    func testStoredRecordInATimezoneTheServerRejectsFormsABatchAfterReopening() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databaseURL = directory.appendingPathComponent("queue.sqlite")
+        let keyStore = TestActivityQueueKeyStore()
+        let accountID = UUID(), deviceID = UUID()
+        let now = Date(timeIntervalSince1970: 1_790_000_000)
+        let stored: QueuedActivity
+        do {
+            let queue = try EncryptedActivityQueue(databaseURL: databaseURL, keyStore: keyStore)
+            stored = try await queue.enqueue(accountID: accountID, deviceID: deviceID, observedAt: now,
+                                             timezoneID: "Europe/Paris", utcOffsetMinutes: 120, enqueuedAt: now) { metadata in
+                .observation(ActivityObservation(metadata: metadata, context: .opaque))
+            }
+        }
+
+        let reopened = try EncryptedActivityQueue(databaseURL: databaseURL, keyStore: keyStore)
+        let prepared = try await reopened.prepareBatch(accountID: accountID, deviceID: deviceID, batchID: UUID(),
+                                                       now: now, drainBacklog: true)
+
+        guard case .ready(let batch) = prepared else { return XCTFail("Expected a ready batch, got \(prepared)") }
+        XCTAssertEqual(batch.items, [stored])
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: batch.body) as? [String: Any])
+        let records = try XCTUnwrap(body["records"] as? [[String: Any]])
+        XCTAssertEqual(records.map { $0["timezoneId"] as? String }, ["UTC"])
+        XCTAssertEqual(records.map { $0["utcOffsetMinutes"] as? Int }, [120])
+    }
+
     private func makeQueue() throws -> (EncryptedActivityQueue, URL) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         return (try EncryptedActivityQueue(databaseURL: directory.appendingPathComponent("queue.sqlite"),

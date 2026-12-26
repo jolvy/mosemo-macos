@@ -32,13 +32,37 @@ final class ActivityRequestMapperTests: XCTestCase {
         }
     }
 
-    func testUnsupportedTimezoneStillFailsValidation() {
-        let metadata = ActivityRecordMetadata(
-            deviceRegistrationID: UUID(), eventID: UUID(), sequence: 1,
-            observedAt: .now, timezoneID: "Europe/Paris", utcOffsetMinutes: 120
-        )
-        XCTAssertThrowsError(try ActivityRequestMapper.request(from: .observation(.init(metadata: metadata, context: .opaque)))) {
-            XCTAssertEqual($0 as? MosemoAPIError, .validationFailed)
+    func testTimezonesTheServerRejectsAreSentAsUTCKeepingOffsetAndObservedTime() throws {
+        let cases: [(String, Int, Components.Schemas.Timezone)] = [
+            ("Europe/Paris", 120, .utc),
+            ("Asia/Kolkata", 330, .utc),
+            ("America/Los_Angeles", -480, .utc),
+            ("Asia/Seoul", 540, .asiaSeoul),
+            ("America/New_York", -300, .americaNewYork)
+        ]
+        for (timezoneID, offset, sent) in cases {
+            let metadata = ActivityRecordMetadata(
+                deviceRegistrationID: UUID(), eventID: UUID(), sequence: 1,
+                observedAt: Date(timeIntervalSince1970: 1_800_000_000),
+                timezoneID: timezoneID, utcOffsetMinutes: offset
+            )
+            let records: [ActivityRecord] = [
+                .observation(.init(metadata: metadata, context: .opaque)),
+                .collectionStateChanged(.init(metadata: metadata, state: .active, reason: "test"))
+            ]
+            for record in records {
+                switch try ActivityRequestMapper.request(from: record).payload {
+                case .activityObservation(let payload):
+                    XCTAssertEqual(payload.timezoneId, sent, timezoneID)
+                    XCTAssertEqual(payload.utcOffsetMinutes, offset, timezoneID)
+                    XCTAssertEqual(payload.observedAt, metadata.observedAt, timezoneID)
+                case .collectionStateChanged(let payload):
+                    XCTAssertEqual(payload.timezoneId, sent, timezoneID)
+                    XCTAssertEqual(payload.utcOffsetMinutes, offset, timezoneID)
+                    XCTAssertEqual(payload.observedAt, metadata.observedAt, timezoneID)
+                }
+            }
+            XCTAssertEqual(metadata.timezoneID, timezoneID)
         }
     }
 }

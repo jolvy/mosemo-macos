@@ -672,6 +672,45 @@ final class OfflineActivityCoordinatorTests: XCTestCase {
         }
     }
 
+    func testRecordInATimezoneTheServerRejectsDoesNotBlockTheQueue() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let account = Account(id: UUID(), provider: .kakao, createdAt: .now,
+                              lastAuthenticatedAt: .now, timeZoneID: "Asia/Seoul")
+        let device = UUID()
+        let queue = try EncryptedActivityQueue(databaseURL: directory.appendingPathComponent("queue.sqlite"),
+                                               keyStore: QueueTestKeyStore())
+        var items: [QueuedActivity] = []
+        for (timezoneID, offset) in [("Asia/Seoul", 540), ("Europe/Paris", 120), ("Asia/Seoul", 540)] {
+            items.append(try await queue.enqueue(accountID: account.id, deviceID: device, observedAt: .now,
+                                                 timezoneID: timezoneID, utcOffsetMinutes: offset) { metadata in
+                .observation(ActivityObservation(metadata: metadata, context: .opaque))
+            })
+        }
+        let client = QueueTestClient()
+        var statuses: [String] = []
+        let coordinator = OfflineActivityCoordinator(queue: queue, client: client,
+            deviceStateStore: QueueTestDeviceStore(deviceID: device),
+            batchClock: { .now.addingTimeInterval(ActivityBatchPolicy.maximumWait) },
+            onStatus: { _, status in statuses.append(status) })
+
+        await coordinator.activate(account)
+        for _ in 0..<200 {
+            if statuses.last == "동기화 완료" { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let batches = await client.batches()
+        let pending = try await queue.count(accountID: account.id)
+        XCTAssertEqual(batches.map(\.items), [items])
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(batches.first).body) as? [String: Any])
+        let sent = try XCTUnwrap(body["records"] as? [[String: Any]])
+        XCTAssertEqual(sent.map { $0["timezoneId"] as? String }, ["Asia/Seoul", "UTC", "Asia/Seoul"])
+        XCTAssertEqual(pending, 0)
+        XCTAssertFalse(statuses.contains { $0.contains("복구 필요") }, "\(statuses)")
+        XCTAssertEqual(statuses.last, "동기화 완료")
+    }
+
     func testEmptyQueueDoesNotStartARequestOrRetryTimer() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
