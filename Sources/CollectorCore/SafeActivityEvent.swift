@@ -22,6 +22,7 @@ public enum ActivityTransitionType: String, Codable, CaseIterable, Sendable {
     case initialContext
     case periodicObservation
     case appSwitch
+    case applicationWindowChange
     case chromeWindowSwitch
     case chromeTabSwitch
     case chromeURLChange

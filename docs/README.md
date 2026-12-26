@@ -29,6 +29,9 @@ Device 등록, 활동 등록과 날짜별 관찰 타임라인 조회를 포함�
 ## 구현 경계
 
 - `NSWorkspace` 알림으로 전면 앱 전환을 받는다.
+- 전면 일반 앱(Chrome·Firefox·Janus 제외)의 포커스 창·창 제목 변화는 `AXObserver`
+  알림으로 감지해 0.5초 뒤 창을 다시 읽는다. 알림이 오지 않거나 구독에 실패하는 앱은
+  5초 주기 관찰로 보완한다.
 - Google Chrome이 전면이고 활동 추적이 켜져 있을 때만 0.5초 간격으로 Chrome
   Apple Events를 호출한다.
 - 일반 Chrome 창에서는 창 ID, 탭 ID, URL, 제목을 읽는다. URL은 등록 도메인과
@@ -70,6 +73,7 @@ Device 등록, 활동 등록과 날짜별 관찰 타임라인 조회를 포함�
 | `Sources/MosemoApp/ChromeAppleEventClient.swift` | Chrome 권한 요청, 활성 창·탭 관찰, 저장된 탭 활성화 |
 | `Sources/MosemoApp/SystemEventsClient.swift` | AX 관찰 결과의 Firefox 분류와 보호 맥락 처리 (이름은 기존 호환용) |
 | `Sources/MosemoApp/ApplicationWindowContextClient.swift` | 손쉬운 사용 권한 검사, 포커스 창 제목과 Firefox 주소 읽기 |
+| `Sources/MosemoApp/ApplicationWindowSubscription.swift` | 전면 일반 앱의 포커스 창·창 제목 변경 `AXObserver` 구독 |
 | `Sources/MosemoApp/ReturnAnchorStore.swift` | 앱 활성화와 Chrome 창·탭 복귀 지점 |
 | `Sources/MosemoApp/PerformanceSampler.swift` | 프로세스 CPU·메모리 표본 |
 | `Sources/MosemoApp/AuthCoordinator.swift` | PKCE와 ASWebAuthenticationSession 로그인 생명주기 |

@@ -450,6 +450,341 @@ final class CollectorObservationTests: XCTestCase {
         XCTAssertEqual(model.events.last?.safeEvent.transitionType, .appSwitch)
     }
 
+    func testTitleNotificationRecordsTheNewTitleBeforeTheNextPeriodicObservation() async throws {
+        let source = ObservationSource()
+        source.windowTitle = "main.py"
+        let model = source.makeCollector()
+        await waitUntil { model.events.count == 1 }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let queue = try EncryptedActivityQueue(databaseURL: directory.appendingPathComponent("queue.sqlite"), keyStore: ObservationQueueKeyStore())
+        let client = ObservationAPIClient()
+        let account = Account(id: UUID(), provider: .kakao, createdAt: .now, lastAuthenticatedAt: .now, timeZoneID: "Asia/Seoul")
+        model.configureSynchronization(client: client, deviceStateStore: ObservationDeviceStore(deviceID: UUID()), queue: queue, batchClock: { [batchNow = source.date(60)] in batchNow })
+        await model.synchronizationAccountChanged(account)
+        try await waitUntilAsync { await client.observations().count == 1 }
+        let detected = model.statistics.detectedTransitions
+
+        source.advance(to: 1)
+        source.windowTitle = "test.py"
+        await source.notify(.titleChanged)
+        await source.advanceAndSettle(to: 1.5)
+
+        XCTAssertEqual(model.events.last?.safeEvent.transitionType, .applicationWindowChange)
+        XCTAssertEqual(model.events.last?.safeEvent.occurredAt, source.date(1.5))
+        XCTAssertEqual(model.statistics.detectedTransitions, detected)
+        // The collection state and both observations are queued.
+        try await waitUntilAsync { try await queue.count(accountID: account.id) == 3 }
+        await client.finishNextObservation()
+        try await waitUntilAsync { await client.observations().count == 2 }
+        let saved = await client.observations()[1]
+        XCTAssertEqual(saved.metadata.observedAt, source.date(1.5))
+        guard case .detailed(let detail) = saved.context else { return XCTFail("Expected a detailed snapshot") }
+        XCTAssertEqual(detail.window, .captured(title: ActivityPrivacyFilter.title("test.py")))
+        await client.finishNextObservation()
+        try await waitUntilAsync { try await queue.count(accountID: account.id) == 0 }
+
+        let count = model.events.count
+        source.advance(to: 6.4)
+        model.pollCurrentActivity()
+        await source.settle()
+        XCTAssertEqual(model.events.count, count)
+        source.advance(to: 6.5)
+        model.pollCurrentActivity()
+        await waitUntil { model.events.count == count + 1 }
+        XCTAssertEqual(model.events.last?.safeEvent.transitionType, .periodicObservation)
+        await model.synchronizationAccountChanged(nil)
+    }
+
+    func testNotificationsWithinTheWaitAreReadOnceWithoutExtendingIt() async {
+        let source = ObservationSource()
+        source.windowTitle = "main.py"
+        let model = source.makeCollector()
+        await waitUntil { model.events.count == 1 }
+        // The signal sent right after registration.
+        await source.notify(.titleChanged)
+        await source.advanceAndSettle(to: 0.5)
+        XCTAssertEqual(source.readTitles, ["main.py", "main.py"])
+        XCTAssertEqual(model.events.count, 1)
+
+        for index in 0..<10 {
+            source.advance(to: 1 + Double(index) * 0.04)
+            source.windowTitle = "\(index).py"
+            await source.notify(.titleChanged)
+        }
+        await source.advanceAndSettle(to: 1.5)
+        XCTAssertEqual(source.readTitles, ["main.py", "main.py", "9.py"])
+        XCTAssertEqual(model.events.count, 2)
+
+        for (second, title) in [(10.0, "a.py"), (10.4, "b.py")] {
+            source.advance(to: second)
+            source.windowTitle = title
+            await source.notify(.titleChanged)
+        }
+        await source.advanceAndSettle(to: 10.49)
+        XCTAssertEqual(source.readTitles.count, 3)
+        await source.advanceAndSettle(to: 10.5)
+        XCTAssertEqual(source.readTitles.last, "b.py")
+        XCTAssertEqual(source.readTitles.count, 4)
+
+        source.advance(to: 10.8)
+        source.windowTitle = "c.py"
+        await source.notify(.titleChanged)
+        await source.advanceAndSettle(to: 11.29)
+        XCTAssertEqual(source.readTitles.count, 4)
+        await source.advanceAndSettle(to: 11.3)
+        XCTAssertEqual(source.readTitles.count, 5)
+        XCTAssertEqual(model.events.map { $0.safeEvent.occurredAt }, [0, 1.5, 10.5, 11.3].map(source.date))
+    }
+
+    func testNotificationDuringAReadIsReadAgainAfterTheWaitAndTheRead() async {
+        let source = ObservationSource()
+        let model = source.makeCollector()
+        await waitUntil { model.events.count == 1 }
+        source.holdApplicationReads = true
+
+        // The earlier read ends before the wait does.
+        source.advance(to: 1)
+        source.bundleID = "com.example.second"
+        model.pollCurrentActivity()
+        await waitUntil { source.pendingApplicationReads.count == 1 }
+        source.advance(to: 1.1)
+        await source.notify(.titleChanged)
+        source.advance(to: 1.2)
+        source.completeApplicationRead(title: "before")
+        await waitUntil { model.events.count == 2 }
+        XCTAssertEqual(model.events.last?.safeEvent.transitionType, .appSwitch)
+        await source.advanceAndSettle(to: 1.59)
+        XCTAssertTrue(source.pendingApplicationReads.isEmpty)
+        await source.advanceAndSettle(to: 1.6)
+        XCTAssertEqual(source.pendingApplicationReads.count, 1)
+        source.completeApplicationRead(title: "after")
+        await waitUntil { model.events.count == 3 }
+        XCTAssertEqual(model.events.last?.safeEvent.transitionType, .applicationWindowChange)
+
+        // The wait ends while the earlier read is still running.
+        source.advance(to: 3)
+        source.bundleID = "com.example.third"
+        model.pollCurrentActivity()
+        await waitUntil { source.pendingApplicationReads.count == 1 }
+        await source.notify(.titleChanged)
+        await source.advanceAndSettle(to: 4)
+        XCTAssertEqual(source.pendingApplicationReads.count, 1)
+        source.completeApplicationRead(title: "before")
+        await waitUntil { model.events.count == 4 && source.pendingApplicationReads.count == 1 }
+        XCTAssertEqual(model.events.last?.safeEvent.transitionType, .appSwitch)
+        source.completeApplicationRead(title: "after")
+        await waitUntil { model.events.count == 5 }
+        XCTAssertEqual(model.events.last?.safeEvent.transitionType, .applicationWindowChange)
+    }
+
+    func testUnchangedTitleNotificationAddsNothingAndKeepsThePeriodicSchedule() async {
+        let source = ObservationSource()
+        let model = source.makeCollector()
+        await waitUntil { model.events.count == 1 }
+        source.advance(to: 1)
+        await source.notify(.titleChanged)
+        await source.advanceAndSettle(to: 1.5)
+        XCTAssertEqual(source.readTitles.count, 2)
+        XCTAssertEqual(model.events.count, 1)
+
+        source.advance(to: 4.9)
+        model.pollCurrentActivity()
+        await source.settle()
+        XCTAssertEqual(model.events.count, 1)
+        source.advance(to: 5)
+        model.pollCurrentActivity()
+        await waitUntil { model.events.count == 2 }
+    }
+
+    func testFocusedWindowNotificationRecordsAnUnchangedResultEvenWhenMergedWithATitleChange() async {
+        for signals: [ApplicationWindowSignal] in [
+            [.focusedWindowChanged],
+            [.focusedWindowChanged, .titleChanged],
+            [.titleChanged, .focusedWindowChanged],
+        ] {
+            let source = ObservationSource()
+            let model = source.makeCollector()
+            await waitUntil { model.events.count == 1 }
+            source.advance(to: 1)
+            for signal in signals { await source.notify(signal) }
+            await source.advanceAndSettle(to: 1.5)
+            XCTAssertEqual(model.events.count, 2, "\(signals)")
+            XCTAssertEqual(source.readTitles.count, 2, "\(signals)")
+
+            source.advance(to: 6.4)
+            model.pollCurrentActivity()
+            await source.settle()
+            XCTAssertEqual(model.events.count, 2, "\(signals)")
+            source.advance(to: 6.5)
+            model.pollCurrentActivity()
+            await waitUntil { model.events.count == 3 }
+        }
+    }
+
+    func testStoppingCancelsTheSubscriptionAndIgnoresItsPendingAndLateNotifications() async {
+        let actions: [(String, (ObservationSource, CollectorViewModel) -> Void)] = [
+            ("app switch", { source, model in source.bundleID = "com.example.other"; model.pollCurrentActivity() }),
+            ("switch to a browser", { source, model in source.bundleID = ChromeAppleEventClient.bundleID; model.pollCurrentActivity() }),
+            ("no frontmost application", { source, model in source.bundleID = nil; model.pollCurrentActivity() }),
+            ("tracking disabled", { _, model in model.setActivityTrackingEnabled(false) }),
+            ("automatic pause", { source, _ in source.workspace.onAutomaticPause?("system_sleep") }),
+            ("storage failure", { _, model in model.synchronizationUnavailable() }),
+            ("permission lost", { source, model in source.accessibilityTrusted = false; model.pollCurrentActivity() }),
+        ]
+        for (name, stop) in actions {
+            let source = ObservationSource()
+            let model = source.makeCollector()
+            await waitUntil { model.events.count == 1 }
+            let subscription = source.subscriptions[0]
+            source.advance(to: 1)
+            await source.notify(.focusedWindowChanged)
+
+            stop(source, model)
+            await source.settle()
+            XCTAssertTrue(subscription.isCancelled, name)
+            let reads = source.readTitles.count
+            let events = model.events.count
+            await source.advanceAndSettle(to: 1.5)
+            subscription.onSignal(.focusedWindowChanged)
+            await source.settle()
+            await source.advanceAndSettle(to: 2.5)
+            XCTAssertEqual(source.readTitles.count, reads, name)
+            XCTAssertEqual(model.events.count, events, name)
+        }
+    }
+
+    func testReactivatingTheSameApplicationKeepsOneSubscriptionForTheCurrentProcess() async {
+        let source = ObservationSource()
+        let model = source.makeCollector()
+        await waitUntil { model.events.count == 1 }
+        let account = Account(id: UUID(), provider: .kakao, createdAt: .now, lastAuthenticatedAt: .now, timeZoneID: "Asia/Seoul")
+
+        await model.synchronizationAccountChanged(account)
+        XCTAssertEqual(source.subscriptions.map(\.isCancelled), [true, false])
+
+        source.processID = 200
+        await model.synchronizationAccountChanged(account)
+        XCTAssertEqual(source.subscriptions.map(\.processID), [100, 100, 200])
+        XCTAssertEqual(source.subscriptions.map(\.isCancelled), [true, true, false])
+    }
+
+    func testChromeLaunchOrQuitKeepsTheApplicationSubscription() async {
+        let source = ObservationSource()
+        let model = source.makeCollector()
+        await waitUntil { model.events.count == 1 }
+        source.workspace.onChromeLifecycleChange?()
+        XCTAssertEqual(source.subscriptions.map(\.isCancelled), [false])
+
+        source.advance(to: 1)
+        await source.notify(.focusedWindowChanged)
+        await source.advanceAndSettle(to: 1.5)
+        XCTAssertEqual(model.events.last?.safeEvent.transitionType, .applicationWindowChange)
+        XCTAssertEqual(model.events.count, 2)
+    }
+
+    func testResumingCollectionOrRegainingPermissionSubscribesAgainImmediately() async {
+        let source = ObservationSource()
+        let model = source.makeCollector()
+        await waitUntil { model.events.count == 1 }
+
+        model.setActivityTrackingEnabled(false)
+        model.setActivityTrackingEnabled(true)
+        XCTAssertEqual(source.subscriptions.map(\.isCancelled), [true, false])
+        await waitUntil { model.events.count == 2 }
+        source.workspace.onAutomaticPause?("system_sleep")
+        source.workspace.onAutomaticResume?("system_sleep")
+        XCTAssertEqual(source.subscriptions.map(\.isCancelled), [true, true, false])
+        await waitUntil { model.events.count == 3 }
+
+        source.advance(to: 1)
+        source.accessibilityTrusted = false
+        model.pollCurrentActivity()
+        model.pollCurrentActivity()
+        XCTAssertEqual(source.subscriptions.map(\.isCancelled), [true, true, true])
+        source.accessibilityTrusted = true
+        model.pollCurrentActivity()
+        model.pollCurrentActivity()
+        XCTAssertEqual(source.subscriptions.map(\.isCancelled), [true, true, true, false])
+        XCTAssertEqual(source.subscriptions.map(\.retries), [0, 0, 0, 0])
+    }
+
+    func testBrowsersAndJanusAreNeverSubscribed() async {
+        let tab = JanusTab(version: 1, windowId: 1, tabId: 7, url: "https://example.com/a", title: "A")
+        for (bundleID, janusTab) in [
+            (ChromeAppleEventClient.bundleID, nil),
+            (SystemEventsClient.firefoxBundleID, nil),
+            (JanusTabClient.bundleID, tab),
+            (JanusTabClient.bundleID, nil),
+        ] {
+            let source = ObservationSource()
+            source.bundleID = bundleID
+            source.janusTab = janusTab
+            let model = source.makeCollector()
+            await waitUntil { model.events.count == 1 }
+            source.advance(to: 5)
+            model.pollCurrentActivity()
+            await waitUntil { model.events.count == 2 }
+            XCTAssertTrue(source.subscriptions.isEmpty, bundleID)
+        }
+    }
+
+    func testFailedSubscriptionKeepsPeriodicObservationsAndIsRetriedWithThem() async {
+        let source = ObservationSource()
+        let ax = FakeAccessibility()
+        ax.failsObserverCreation = true
+        let queue = DispatchQueue(label: "io.mosemo.tests.window-retry")
+        source.makeSubscription = { processID, onSignal in
+            ApplicationWindowSubscription(processID: processID, queue: queue, windowClient: ax.windowClient,
+                                          makeObserver: ax.makeObserver, onSignal: onSignal)
+        }
+        let model = source.makeCollector()
+        await waitUntil { model.events.count == 1 }
+
+        for (index, second) in [5.0, 10.0].enumerated() {
+            source.advance(to: second - 0.5)
+            model.pollCurrentActivity()
+            queue.sync {}
+            XCTAssertEqual(ax.calls.filter { $0 == "create" }.count, index + 1)
+            ax.failsObserverCreation = second < 10
+            source.advance(to: second)
+            model.pollCurrentActivity()
+            await waitUntil { model.events.count == index + 2 }
+        }
+        queue.sync {}
+        XCTAssertEqual(ax.calls.filter { $0 == "create" }.count, 3)
+        XCTAssertEqual(model.events.map { $0.safeEvent.occurredAt }, [0, 5, 10].map(source.date))
+        XCTAssertEqual(model.statistics.observationFailures, 0)
+
+        await source.settle()
+        await source.advanceAndSettle(to: 10.5)
+        XCTAssertEqual(model.events.count, 3)
+        source.advance(to: 11)
+        source.windowTitle = "new.py"
+        ax.onNotification?(kAXTitleChangedNotification)
+        await source.settle()
+        await source.advanceAndSettle(to: 11.5)
+        XCTAssertEqual(model.events.count, 4)
+        XCTAssertEqual(model.events.last?.safeEvent.occurredAt, source.date(11.5))
+        model.setActivityTrackingEnabled(false)
+        queue.sync {}
+    }
+
+    func testMissingProcessIDIsSubscribedWithThePeriodicObservation() async {
+        let source = ObservationSource()
+        source.processID = nil
+        let model = source.makeCollector()
+        await waitUntil { model.events.count == 1 }
+        source.processID = 100
+        source.advance(to: 4.5)
+        model.pollCurrentActivity()
+        XCTAssertTrue(source.subscriptions.isEmpty)
+        source.advance(to: 5)
+        model.pollCurrentActivity()
+        XCTAssertEqual(source.subscriptions.map(\.processID), [100])
+        await waitUntil { model.events.count == 2 }
+    }
+
     func testFirefoxSchemeLessAddressRemainsObservedWithoutRewriting() {
         let observation = SystemEventsClient().observation(for: ApplicationWindowContext(
             title: "Example", browserURL: "example.com/path?query=value#section"))
@@ -558,6 +893,38 @@ private final class ObservationSource {
     )))
     lazy var firefoxResult: Result<FirefoxObservation, SystemEventsReadFailure> = .success(firefoxObservation())
 
+    var windowTitle = "Example window"
+    var readTitles: [String] = []
+    var accessibilityTrusted = true
+    var processID: pid_t? = 100
+    var subscriptions: [FakeWindowSubscription] = []
+    var makeSubscription: ((pid_t, @escaping @MainActor (ApplicationWindowSignal) -> Void) -> any ApplicationWindowSubscribing)?
+    private var pendingWaits: [(deadline: TimeInterval, continuation: CheckedContinuation<Void, Never>)] = []
+
+    func completeApplicationRead(title: String) {
+        guard !pendingApplicationReads.isEmpty else { return }
+        pendingApplicationReads.removeFirst().resume(returning: .captured(
+            ApplicationWindowContext(title: title, browserURL: nil)))
+    }
+
+    /// Lets the tasks started by the collector run.
+    func settle() async {
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+
+    func notify(_ signal: ApplicationWindowSignal) async {
+        subscriptions.last?.onSignal(signal)
+        await settle()
+    }
+
+    func advanceAndSettle(to seconds: TimeInterval) async {
+        advance(to: seconds)
+        let due = pendingWaits.filter { $0.deadline <= seconds + 0.000_001 }
+        pendingWaits.removeAll { $0.deadline <= seconds + 0.000_001 }
+        due.forEach { $0.continuation.resume() }
+        await settle()
+    }
+
     func completeChromeRead() {
         guard !pendingChromeReads.isEmpty else { return }
         pendingChromeReads.removeFirst().resume(returning: chromeResult)
@@ -604,13 +971,40 @@ private final class ObservationSource {
                 if self.holdApplicationReads {
                     return await withCheckedContinuation { self.pendingApplicationReads.append($0) }
                 }
-                return .captured(ApplicationWindowContext(title: "Example window", browserURL: nil))
+                self.readTitles.append(self.windowTitle)
+                return .captured(ApplicationWindowContext(title: self.windowTitle, browserURL: nil))
+            },
+            isAccessibilityTrusted: { self.accessibilityTrusted },
+            frontmostProcessID: { self.processID },
+            subscribeApplicationWindow: { processID, onSignal in
+                if let makeSubscription = self.makeSubscription { return makeSubscription(processID, onSignal) }
+                let subscription = FakeWindowSubscription(processID: processID, onSignal: onSignal)
+                self.subscriptions.append(subscription)
+                return subscription
+            },
+            wait: { duration in
+                await withCheckedContinuation { self.pendingWaits.append((self.time + duration, $0)) }
             },
             captureReturnAnchor: { nil },
             initialTrackingEnabled: true,
             persistTrackingPreference: false
         ), workspaceObserver: workspace, startAutomatically: false)
     }
+}
+
+private final class FakeWindowSubscription: ApplicationWindowSubscribing {
+    let processID: pid_t
+    let onSignal: @MainActor (ApplicationWindowSignal) -> Void
+    var retries = 0
+    var isCancelled = false
+
+    init(processID: pid_t, onSignal: @escaping @MainActor (ApplicationWindowSignal) -> Void) {
+        self.processID = processID
+        self.onSignal = onSignal
+    }
+
+    func registerMissingNotifications() { retries += 1 }
+    func cancel() { isCancelled = true }
 }
 
 private actor ObservationQueueKeyStore: ActivityQueueKeyStoring {
